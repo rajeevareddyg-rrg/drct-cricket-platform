@@ -34,11 +34,51 @@ async function api<T>(path:string, body?:object|URLSearchParams):Promise<T> {
   return (contents ? JSON.parse(contents) : undefined) as T;
 }
 
+type PublicMatch = {id:string;date:string;opponent:string;venue:string;competition:string;result:string;teamScore:string;opponentScore:string};
+type PublicClub = {upcoming:PublicMatch[];results:PublicMatch[];walletBalance:number|null;outstanding:number|null};
+
+function ClubHome({club,loading,failed}:{club?:PublicClub;loading:boolean;failed:boolean}) {
+  return <main className="wrap portal club-home">
+    <div className="club-intro">
+      <div><h1>Deccan Raisers</h1><p className="muted">Cricket team · Bengaluru</p></div>
+    </div>
+    {failed && <p role="status">Could not refresh club records.</p>}
+    <div className="club-balance" aria-label="Team balances">
+      <article><p>Player wallet balance</p><strong>{club?.walletBalance == null ? '—' : inr.format(club.walletBalance)}</strong></article>
+      <article><p>Outstanding player dues</p><strong>{club?.outstanding == null ? '—' : inr.format(club.outstanding)}</strong></article>
+    </div>
+    <section><h2>Upcoming fixtures</h2>
+      {club?.upcoming.length ? <div className="club-fixtures">{club.upcoming.map(match => <ClubMatch key={match.id} match={match}/>)}</div>
+        : <DataState loading={loading} error={failed} empty="No upcoming fixtures listed."/>}
+    </section>
+    <section><h2>Recent results</h2>
+      {club?.results.length ? <div className="club-fixtures">{club.results.map(match => <ClubMatch key={match.id} match={match}/>)}</div>
+        : <DataState loading={loading} error={failed} empty="No results listed."/>}
+    </section>
+  </main>;
+}
+
+function ClubMatch({match}:{match:PublicMatch}) {
+  return <article className="club-match">
+    <p className="match-meta">{[match.date,match.competition].filter(Boolean).join(' · ')}</p>
+    <h3>vs {match.opponent}</h3>
+    {match.venue && <p>{match.venue}</p>}
+    {(match.teamScore || match.opponentScore) && <dl className="match-score">
+      <div><dt>DRCT</dt><dd>{match.teamScore || '—'}</dd></div>
+      <div><dt>{match.opponent}</dt><dd>{match.opponentScore || '—'}</dd></div>
+    </dl>}
+    {match.result && <strong className="match-result">{match.result}</strong>}
+  </article>;
+}
+
 function DataState({loading,error,empty}:{loading:boolean;error:boolean;empty:string}) {
   return <p className="muted">{loading ? 'Loading…' : error ? 'Could not load. Please try again.' : empty}</p>;
 }
 
 function App() {
+  const [showHome,setShowHome] = useState(true);
+  const publicClub = useQuery({queryKey:['public-club'],queryFn:() => api<PublicClub>('/public/club'),
+    enabled:showHome,refetchInterval:30000});
   const [portalSection,setPortalSection] = useState<PortalSection>('live');
   const [accountRole,setAccountRole] = useState('PLAYER');
   const [notice,setNotice] = useState('');
@@ -101,11 +141,17 @@ function App() {
     setStatement(undefined);
     setPaymentRequest(undefined);
     setPortalSection('live');
+    setShowHome(true);
   }
 
   return <>
-    <header><div className="wrap"><div className="brand"><img className="club-crest" src={crest} alt="" width="48" height="48"/>Deccan Raisers</div></div></header>
-    <main className="wrap portal">
+    <header><div className="wrap bar"><button className="brand" onClick={() => {setShowHome(true);setNotice('');}} aria-label="Deccan Raisers home"><img className="club-crest" src={crest} alt="" width="48" height="48"/>Deccan Raisers</button>
+      <nav aria-label="Main navigation">
+        <button aria-current={showHome ? 'page' : undefined} onClick={() => {setShowHome(true);setNotice('');}}>Home</button>
+        <button aria-label="Open Finance" onClick={() => {setPortalSection('finance');setShowHome(false);setNotice('');}}>Finance</button>
+        <button onClick={() => {setPortalSection('live');setShowHome(false);setNotice('');}}>Team access</button>
+      </nav></div></header>
+    {showHome ? <ClubHome club={publicClub.data} loading={publicClub.isPending} failed={publicClub.isError}/> : <main className="wrap portal">
       <div className="bar portal-heading">
         <h1>Team portal</h1>
         {session.data && <div className="portal-account"><span>{session.data.username}</span><button onClick={() => void logout().catch(error => setNotice(error.message))}>Sign out</button></div>}
@@ -184,7 +230,7 @@ function App() {
         </form>}
         {section==='finance' && demoFinance && statement && <div className="portal-statement"><StatementView statement={statement}/></div>}
       </>}
-    </main>
+    </main>}
     <footer><div className="wrap">Deccan Raisers Cricket Team · Bengaluru, India</div></footer>
   </>;
 }
@@ -363,12 +409,14 @@ function FinanceSummary({matches,wallet,payments}:{matches:LiveTable;wallet:Live
   const stages = matches.headers.indexOf('Account Stage');
   const tracked = matches.rows.filter(row => ['Accounts Open','Settled','Accounts Closed'].includes(row[stages]));
   const amount = (value:number|null) => value===null ? '—' : money(value);
-  const outstandingIndex = wallet.headers.indexOf('Total Outstanding');
-  const playerIndex = wallet.headers.indexOf('Player');
-  const duePlayers = wallet.rows.flatMap(row => {
-    const due = sheetRupees(row[outstandingIndex]);
-    return due!==null && due>0 ? [{id:row[0],name:row[playerIndex],due}] : [];
-  }).sort((a,b) => b.due-a.due);
+  const balances = (column:string) => {
+    const index = wallet.headers.indexOf(column);
+    const playerIndex = wallet.headers.indexOf('Player');
+    return wallet.rows.flatMap(row => {
+      const value = sheetRupees(row[index]);
+      return value!==null && value>0 ? [{id:row[0],name:row[playerIndex],value}] : [];
+    }).sort((a,b) => b.value-a.value);
+  };
   const verification = payments.headers.indexOf('Verification Status');
   const receiptReview = verification<0 ? null : payments.rows.filter(row => row[verification]?.trim().toLowerCase()!=='verified').length;
   const costs = matches.headers.indexOf('Cost Verified');
@@ -388,16 +436,26 @@ function FinanceSummary({matches,wallet,payments}:{matches:LiveTable;wallet:Live
       {metrics.map(([name,value]) => <article key={name}><p>{name}</p><h3>{amount(value)}</h3></article>)}
     </div>
     <p className="muted">Fees covered include wallet deductions and direct payments. Wallet balances are amounts held for players.</p>
-    <h3>Outstanding by player</h3>
-    {duePlayers.length>0 ? <div className="record-table" role="region" aria-label="Player dues" tabIndex={0}>
-      <table><thead><tr><th scope="col">Player</th><th scope="col">Outstanding</th></tr></thead>
-        <tbody>{duePlayers.map(player => <tr key={player.id}><td>{player.name}</td><td>{money(player.due)}</td></tr>)}</tbody></table>
-    </div> : <p className="muted">No positive player dues recorded.</p>}
+    <div className="finance-detail-grid">
+      <PlayerBalanceTable title="Positive wallet balances" amountLabel="Wallet balance" players={balances('Current Wallet')}/>
+      <PlayerBalanceTable title="Outstanding by player" amountLabel="Outstanding" players={balances('Total Outstanding')}/>
+    </div>
     <p className="muted">{tracked.length} matches with tracked accounts
       {costReview!==null && <> · {costReview} costs without verification</>}
       {receiptReview!==null && <> · {receiptReview} payment entries without verified receipts</>}
     </p>
   </div>;
+}
+
+function PlayerBalanceTable({title,amountLabel,players}:{title:string;amountLabel:string;players:{id:string;name:string;value:number}[]}) {
+  return <section>
+    <h3>{title}</h3>
+    {players.length ? <div className="record-table player-balances" role="region" aria-label={title} tabIndex={0}>
+      <table><thead><tr><th scope="col">Player</th><th scope="col">{amountLabel}</th></tr></thead>
+        <tbody>{players.map(player => <tr key={player.id}><td>{player.name}</td><td>{money(player.value)}</td></tr>)}</tbody>
+      </table>
+    </div> : <p className="muted">No balances to show.</p>}
+  </section>;
 }
 
 function LiveSheet({query,title}:{query:{data?:LiveSnapshot;isError:boolean;isPending:boolean};title:string}) {
