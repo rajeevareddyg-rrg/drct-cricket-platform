@@ -60,3 +60,20 @@
   .club-balance article {padding:.75rem}
   .club-balance p {font-size:.8rem}
 }
+
+.cricket-navigation{margin:0 0 1.25rem}
+.squad-heading,.squad-toolbar,.squad-card-footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.squad-heading h2{margin:0}
+.squad-toolbar{align-items:end;margin:1rem 0}
+.squad-toolbar label{flex:0 1 19rem;margin:0}
+.squad-form{margin:1rem 0;max-width:32rem}
+.squad-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:.8rem;padding:0;list-style:none}
+.squad-card{padding:1rem;border:1px solid #504437;border-radius:.8rem;background:#211d19;min-width:0}
+.squad-player{display:flex;align-items:center;gap:.75rem}
+.squad-player h3{font-size:1rem;margin:0;overflow-wrap:anywhere}
+.squad-player p,.squad-card-footer span{color:#d2c5b8;font-size:.85rem;margin:.3rem 0 0}
+.squad-initials{display:grid;place-items:center;width:2.5rem;height:2.5rem;flex:none;border-radius:.65rem;background:#45291a;color:#ffad79;font-weight:700}
+.squad-card-footer{border-top:1px solid #504437;padding-top:.65rem;margin-top:.75rem}
+.squad-card-footer button,.squad-confirm button{font-size:.85rem}
+.squad-confirm{margin-top:.7rem}
+.squad-confirm button+button{margin-left:.5rem}

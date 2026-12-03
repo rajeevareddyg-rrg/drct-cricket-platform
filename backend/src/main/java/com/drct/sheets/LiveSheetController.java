@@ -185,7 +185,7 @@ class LiveSheetController {
             if (playerId.equals(row.get(2))) myEvents.put(row.get(1), row);
         }
         var fixtures = new ArrayList<PlayerFixture>();
-        for (String matchId : data.availabilityMatchIds()) {
+        for (String matchId : activePlayer(data.tables().get(1), playerId) ? data.availabilityMatchIds() : List.<String>of()) {
             var row = matchRows.stream().filter(match -> match.getFirst().equals(matchId)).findFirst().orElseThrow();
             var event = myEvents.get(matchId);
             var control = latestControl(data.tables().get(4), matchId);
@@ -224,6 +224,9 @@ class LiveSheetController {
                 return ResponseEntity.noContent().build();
             }
             if (row.get(1).equals(update.matchId()) && row.get(2).equals(playerId)) selection = row.get(4);
+        }
+        if (!activePlayer(data.tables().get(1), playerId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This player is inactive in the Squad.");
         }
         if (votingClosed(latestControl(data.tables().get(3), update.matchId()))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Voting has closed for this match.");
@@ -291,6 +294,10 @@ class LiveSheetController {
         for (var row : tables.get(2).rows()) {
             if (row.get(1).equals(update.matchId())) latestSelections.put(row.get(2), row.get(4));
         }
+        if (!activePlayer(tables.getFirst(), update.playerId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This player is inactive in the Squad.");
+        }
+        latestSelections.keySet().removeIf(id -> !activePlayer(tables.getFirst(), id));
         latestSelections.put(update.playerId(), update.selection());
         if (latestSelections.values().stream().filter("Playing XI"::equals).count() > 11
                 || latestSelections.values().stream().filter("Impact"::equals).count() > 1) {
@@ -301,6 +308,78 @@ class LiveSheetController {
         event.add(Instant.now().toString());
         event.add(actor.getName());
         return append("'Match Day'!A:G", event);
+    }
+
+    @PostMapping("/api/v1/team/live-sheet/squad")
+    synchronized ResponseEntity<Void> updateSquad(@RequestBody SquadChange change) {
+        requireWrites();
+        String action = change.action() == null ? "" : change.action();
+        if (!List.of("add", "remove", "restore").contains(action)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a valid squad action.");
+        }
+        try {
+            credentials.refreshIfExpired();
+            JsonNode response = sheets.get().uri(builder -> builder.path("/spreadsheets/{id}/values/{range}")
+                            .build(spreadsheetId, "'Squad'!A1:D500"))
+                    .headers(headers -> headers.setBearerAuth(credentials.getAccessToken().getTokenValue()))
+                    .retrieve().body(JsonNode.class);
+            JsonNode rows = response == null ? null : response.path("values");
+            if (rows == null || !rows.isArray()) throw new IllegalStateException("Missing Squad data");
+            for (int column = 0; column < 4; column++) {
+                if (!TEAM.getFirst().headers().get(column).equals(rows.path(0).path(column).asText())) {
+                    throw new IllegalStateException("Unexpected Squad layout");
+                }
+            }
+            String range;
+            List<String> values;
+            if ("add".equals(action)) {
+                String name = change.name() == null ? "" : change.name().strip();
+                String role = change.role() == null ? "" : change.role().strip();
+                if (name.isEmpty() || name.length() > 100 || role.length() > 60) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a player name and an optional role.");
+                }
+                int highest = 0;
+                for (int i = 1; i < rows.size(); i++) {
+                    var row = rows.path(i);
+                    if (name.equalsIgnoreCase(row.path(1).asText().strip())) {
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "This name is already in the Squad. Check the inactive list to restore a player.");
+                    }
+                    String id = row.path(0).asText();
+                    if (id.matches("DRCT-P[0-9]{1,8}")) highest = Math.max(highest, Integer.parseInt(id.substring(6)));
+                }
+                int nextRow = rows.size() + 1;
+                if (nextRow > 500) throw new ResponseStatusException(HttpStatus.CONFLICT, "The Squad has reached its current worksheet limit.");
+                range = "'Squad'!A" + nextRow + ":D" + nextRow;
+                values = List.of(String.format(Locale.ROOT, "DRCT-P%03d", highest + 1), name, "Active", role);
+            } else {
+                int found = 0;
+                for (int i = 1; i < rows.size(); i++) {
+                    String id = rows.path(i).path(0).asText();
+                    if (!id.isBlank() && id.equals(change.playerId())) {
+                        if (found != 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Duplicate player IDs in Squad.");
+                        found = i + 1;
+                    }
+                }
+                if (found == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "The player is no longer in the Squad.");
+                range = "'Squad'!C" + found;
+                values = List.of("remove".equals(action) ? "Inactive" : "Active");
+            }
+            sheets.put().uri(builder -> builder.path("/spreadsheets/{id}/values/{range}")
+                            .queryParam("valueInputOption", "RAW").build(spreadsheetId, range))
+                    .headers(headers -> headers.setBearerAuth(credentials.getAccessToken().getTokenValue()))
+                    .body(Map.of("values", List.of(values))).retrieve().toBodilessEntity();
+            return ResponseEntity.noContent().build();
+        } catch (HttpClientErrorException.Forbidden denied) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The workbook connection needs edit access.");
+        } catch (IOException | RestClientException | IllegalStateException failure) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "The workbook did not confirm the squad change.");
+        }
+    }
+
+    record SquadChange(String action, String playerId, String name, String role) {}
+
+    private static boolean activePlayer(Table squad, String playerId) {
+        return squad.rows().stream().anyMatch(row -> row.getFirst().equals(playerId) && !"Inactive".equalsIgnoreCase(row.get(2).strip()));
     }
 
     private ResponseEntity<Void> append(String range, List<String> event) {
@@ -364,6 +443,7 @@ class LiveSheetController {
             for (var row : data.tables().get(2).rows()) {
                 if (row.get(1).equals(update.matchId())) draft.put(row.get(2), row.get(4));
             }
+            draft.keySet().removeIf(id -> !activePlayer(data.tables().getFirst(), id));
             var starters = draft.entrySet().stream().filter(e -> e.getValue().equals("Playing XI")).map(Map.Entry::getKey).toList();
             var impacts = draft.entrySet().stream().filter(e -> e.getValue().equals("Impact")).map(Map.Entry::getKey).toList();
             if (starters.size() != 11 || impacts.size() > 1) {

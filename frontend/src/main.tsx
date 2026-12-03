@@ -8,7 +8,7 @@ import './style.css';
 type Player = { id:number; name:string; role:string };
 type Fixture = { id:number; opponent:string; venue:string; startsAt:string; format:string; status:string; result:string|null };
 type User = { username:string; roles:{authority:string}[] };
-type PortalSection = 'match-day'|'live'|'team'|'finance'|'accounts'|'kit'|'my-matches'|'my-wallet';
+type PortalSection = 'match-day'|'fixtures'|'live'|'team'|'finance'|'accounts'|'kit'|'my-matches'|'my-wallet';
 type Statement = { balance:{wallet:number; dues:number}; entries:{id:number; kind:string; walletDelta:number; duesDelta:number}[] };
 const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
 const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
@@ -105,13 +105,14 @@ function App() {
   const matchDayEnabled = team.data?.tables.some(table => table.name==='Match Day');
   const sections: {key:PortalSection; label:string}[] = [];
   if (isPlayer) sections.push({key:'my-matches',label:'My Matches'},{key:'my-wallet',label:'My Wallet'});
-  if (matchDayEnabled) sections.push({key:'match-day',label:'Match Day'});
   if (demoTeam || demoFinance) sections.push({key:'live',label:'Live records'});
-  if (teamAccess) sections.push({key:'team',label:demoTeam ? 'Team operations' : 'Squad & matches'});
+  if (teamAccess) sections.push({key:'team',label:'Cricket'});
   if (financeAccess) sections.push({key:'finance',label:demoFinance ? 'Finance operations' : 'Finance'});
   if (superAdmin) sections.push({key:'accounts',label:'Accounts'});
   sections.push({key:'kit',label:'Team Kit'});
-  const section = sections.find(item => item.key === portalSection)?.key ?? sections[0]?.key;
+  const cricketSubsection = teamAccess && (portalSection==='fixtures' || portalSection==='match-day' && matchDayEnabled);
+  const section = cricketSubsection ? portalSection : sections.find(item => item.key === portalSection)?.key ?? sections[0]?.key;
+  const cricketOpen = section==='team' || section==='fixtures' || section==='match-day';
   const needsDemoOperations = section==='team' && demoTeam || section==='finance' && demoFinance;
   const squad = useQuery({queryKey:['squad'],queryFn:() => api<Player[]>('/public/squad'),enabled:needsDemoOperations || section==='accounts' && accountRole==='PLAYER'});
   const fixtures = useQuery({queryKey:['fixtures'],queryFn:() => api<Fixture[]>('/public/fixtures'),enabled:needsDemoOperations});
@@ -148,8 +149,8 @@ function App() {
     <header><div className="wrap bar"><button className="brand" onClick={() => {setShowHome(true);setNotice('');}} aria-label="Deccan Raisers home"><img className="club-crest" src={crest} alt="" width="48" height="48"/>Deccan Raisers</button>
       <nav aria-label="Main navigation">
         <button aria-current={showHome ? 'page' : undefined} onClick={() => {setShowHome(true);setNotice('');}}>Home</button>
-        <button aria-label="Open Finance" onClick={() => {setPortalSection('finance');setShowHome(false);setNotice('');}}>Finance</button>
-        <button onClick={() => {setPortalSection('live');setShowHome(false);setNotice('');}}>Team access</button>
+        {showHome && <button aria-label="Open Finance" onClick={() => {setPortalSection('finance');setShowHome(false);setNotice('');}}>Finance</button>}
+        {showHome && <button onClick={() => {setPortalSection(teamAccess ? 'team' : 'my-matches');setShowHome(false);setNotice('');}}>{session.data ? 'Team portal' : 'Sign in'}</button>}
       </nav></div></header>
     {showHome ? <ClubHome club={publicClub.data} loading={publicClub.isPending} failed={publicClub.isError}/> : <main className="wrap portal">
       <div className="bar portal-heading">
@@ -164,7 +165,7 @@ function App() {
       })}><h2>Sign in</h2><label>Username<input name="username" required autoComplete="username"/></label>
         <label>Password<input name="password" type="password" required autoComplete="current-password"/></label><button className="primary" disabled={pending}>Sign in</button></form> : <>
         {sections.length > 1 && <nav className="portal-navigation" aria-label="Portal sections">
-          {sections.map(item => <button key={item.key} aria-pressed={section===item.key}
+          {sections.map(item => <button key={item.key} aria-pressed={item.key==='team' ? cricketOpen : section===item.key}
             onClick={() => {setPortalSection(item.key);setNotice('');}}>{item.label}</button>)}
         </nav>}
         {(section==='team' && demoTeam || section==='finance' && demoFinance) && <p className="portal-context">Demo operations use sample club records.</p>}
@@ -172,8 +173,15 @@ function App() {
           mode={section} portal={myPortal.data} failed={myPortal.isError} loading={myPortal.isPending}
           demoStatement={personal.data} refresh={async () => {await myPortal.refetch();}}/>}
         {section==='live' && <LiveSheet key="connection" query={demoTeam ? team : finance} title="Live Google Sheet"/>}
+        {cricketOpen && !demoTeam && <nav className="record-navigation cricket-navigation" aria-label="Cricket sections">
+          <button aria-pressed={section==='team'} onClick={() => setPortalSection('team')}>Squad</button>
+          <button aria-pressed={section==='fixtures'} onClick={() => setPortalSection('fixtures')}>Fixtures &amp; Results</button>
+          {matchDayEnabled && <button aria-pressed={section==='match-day'} onClick={() => setPortalSection('match-day')}>Match Day</button>}
+        </nav>}
         {section==='match-day' && team.data && <MatchDay snapshot={team.data} refresh={async () => {await team.refetch();}}/>}
-        {section==='team' && !demoTeam && <LiveSheet key="team" query={team} title="Squad & matches"/>}
+        {section==='team' && !demoTeam && <SquadView query={team} editable={Boolean(matchDayEnabled)}
+          refresh={async () => {await team.refetch();}}/>}
+        {section==='fixtures' && <LiveSheet key="fixtures" query={team} title="Fixtures & Results" only="Matches"/>}
         {section==='finance' && !demoFinance && <LiveSheet key="finance" query={finance} title="Finance"/>}
         {section==='team' && demoTeam && <div className="grid">
           <form onSubmit={event => void submit(event,async data => {
@@ -331,16 +339,18 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
     const fixture = fixtures.get(id);
     return fixture ? [fixture] : [];
   });
-  const squad = snapshot.tables.find(table => table.name==='Squad')?.rows ?? [];
+  const roster = snapshot.tables.find(table => table.name==='Squad')?.rows ?? [];
+  const squad = roster.filter(row => !inactiveSquadPlayer(row));
+  const activeIds = new Set(squad.map(row => row[0]));
   const match = matches.find(row => row[0]===matchId) ?? matches[0];
-  const players = new Map(squad.map(row => [row[0],row[1]]));
+  const players = new Map(roster.map(row => [row[0],row[1]]));
   const player = players.has(playerId) ? playerId : squad[0]?.[0];
   const events = new Map<string,string[]>();
   const seen = new Set<string>();
   for (const row of snapshot.tables.find(table => table.name==='Match Day')?.rows ?? []) {
     if (seen.has(row[0])) continue;
     seen.add(row[0]);
-    if (row[1]===match?.[0]) events.set(row[2],row);
+    if (row[1]===match?.[0] && activeIds.has(row[2])) events.set(row[2],row);
   }
   const lineup = [...events.values()].filter(row => row[4]==='Playing XI');
   const impact = [...events.values()].find(row => row[4]==='Impact');
@@ -512,10 +522,98 @@ function PlayerBalanceTable({title,amountLabel,players}:{title:string;amountLabe
   </section>;
 }
 
-function LiveSheet({query,title}:{query:{data?:LiveSnapshot;isError:boolean;isPending:boolean};title:string}) {
+function inactiveSquadPlayer(row:string[]) {
+  return row[2]?.trim().toLowerCase()==='inactive';
+}
+
+function SquadView({query,editable,refresh}:{query:{data?:LiveSnapshot;isError:boolean;isPending:boolean};editable:boolean;refresh:()=>Promise<void>}) {
+  const [search,setSearch] = useState('');
+  const [showInactive,setShowInactive] = useState(false);
+  const [adding,setAdding] = useState(false);
+  const [removeId,setRemoveId] = useState('');
+  const [saving,setSaving] = useState(false);
+  const [message,setMessage] = useState('');
+  const roster = query.data?.tables.find(table => table.name==='Squad')?.rows ?? [];
+  const inactive = roster.filter(inactiveSquadPlayer).length;
+  const term = search.trim().toLowerCase();
+  const visible = roster.filter(row => inactiveSquadPlayer(row)===showInactive &&
+    [row[0],row[1],row[3]].some(value => value?.toLowerCase().includes(term)))
+    .sort((a,b) => a[1].localeCompare(b[1]));
+
+  async function save(action:'add'|'remove'|'restore',fields:Record<string,unknown>,name:string) {
+    setSaving(true);
+    setMessage('');
+    try {
+      await api('/team/live-sheet/squad',{action,...fields});
+      await refresh();
+      setAdding(false);
+      setRemoveId('');
+      if (action==='add' || action==='restore') {
+        setSearch('');
+        setShowInactive(false);
+      }
+      setMessage(action==='remove' ? name+' moved to Inactive.' : name+' is on the active squad.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'The squad change could not be saved.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <section className="live-records squad-view">
+    <div className="squad-heading">
+      <h2>Squad</h2>
+      {editable && !query.isError && <button type="button" className="primary" aria-expanded={adding}
+        onClick={() => {setAdding(!adding);setRemoveId('');}}> {adding ? 'Close form' : 'Add player'}</button>}
+    </div>
+    {query.isPending && <p role="status">Loading squad…</p>}
+    {query.isError && <p role="status">Could not refresh the squad from Google Sheets.</p>}
+    {message && <p role="status">{message}</p>}
+    {adding && <form className="squad-form" onSubmit={event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      const name = String(data.get('name')).trim();
+      void save('add',{name,role:data.get('role')},name);
+    }}>
+      <label>Player name<input name="name" required maxLength={100}/></label>
+      <label>Team role<input name="role" maxLength={60} placeholder="Optional"/></label>
+      <button className="primary" disabled={saving || query.isError}>{saving ? 'Saving…' : 'Save player'}</button>
+    </form>}
+    {query.data?.configured && <>
+      <div className="squad-toolbar">
+        <div className="record-navigation" role="group" aria-label="Squad status">
+          <button aria-pressed={!showInactive} onClick={() => {setShowInactive(false);setRemoveId('');}}>Active · {roster.length-inactive}</button>
+          <button aria-pressed={showInactive} onClick={() => {setShowInactive(true);setRemoveId('');}}>Inactive · {inactive}</button>
+        </div>
+        <label>Find a player<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Name, role or ID"/></label>
+      </div>
+      {visible.length ? <ul className="squad-grid">
+        {visible.map(([id,name,,role,matches]) => <li className="squad-card" key={id}>
+          <div className="squad-player">
+            <span className="squad-initials" aria-hidden="true">{name.trim().split(/\s+/).slice(0,2).map(part => part[0]).join('')}</span>
+            <div><h3>{name}</h3><p>{role || 'Player'} · {id}</p></div>
+          </div>
+          <div className="squad-card-footer"><span>{matches || '0'} matches played</span>
+            {editable && (showInactive ? <button disabled={saving || query.isError}
+              aria-label={'Restore '+name} onClick={() => void save('restore',{playerId:id},name)}>Restore</button> :
+              <button disabled={saving || query.isError} aria-label={'Remove '+name} aria-expanded={removeId===id}
+                onClick={() => setRemoveId(removeId===id ? '' : id)}>Remove</button>)}
+          </div>
+          {removeId===id && <div className="squad-confirm">
+            <p>Remove {name} from the active squad? Match and finance history will be kept.</p>
+            <button disabled={saving || query.isError} onClick={() => void save('remove',{playerId:id},name)}>Confirm removal</button>
+            <button disabled={saving} onClick={() => setRemoveId('')}>Cancel</button>
+          </div>}
+        </li>)}
+      </ul> : <p>{term ? 'No players match your search.' : showInactive ? 'No inactive players.' : 'No active players.'}</p>}
+    </>}
+  </section>;
+}
+
+function LiveSheet({query,title,only}:{query:{data?:LiveSnapshot;isError:boolean;isPending:boolean};title:string;only?:string}) {
   const [selection,setSelection] = useState('');
   const [search,setSearch] = useState('');
-  const tables = query.data?.tables.filter(table => !['Match Day','Match Control'].includes(table.name)) ?? [];
+  const tables = query.data?.tables.filter(table => only ? table.name===only : !['Match Day','Match Control'].includes(table.name)) ?? [];
   const matchFinance = tables.find(entry => entry.name==='Match finance');
   const wallet = tables.find(entry => entry.name==='Wallet balances');
   const payments = tables.find(entry => entry.name==='Payments');
@@ -532,11 +630,11 @@ function LiveSheet({query,title}:{query:{data?:LiveSnapshot;isError:boolean;isPe
     {!table && !failed && <p role="status">{query.isPending ? 'Connecting…' : 'Google Sheets connection is awaiting setup.'}</p>}
     {table && <>
       <p className="muted">Make changes in Google Sheets. This view refreshes automatically.</p>
-      <nav aria-label="Live sheet views" className="record-navigation">
+      {!only && <nav aria-label="Live sheet views" className="record-navigation">
         {showSummary && <button aria-pressed={Boolean(summaryActive)} onClick={() => setSelection('Summary')}>Summary</button>}
         {tables.map(entry => <button key={entry.name} aria-pressed={!summaryActive && entry === table}
           onClick={() => {setSelection(entry.name); setSearch('');}}>{entry.name}</button>)}
-      </nav>
+      </nav>}
       {summaryActive && matchFinance && wallet && payments ? <FinanceSummary matches={matchFinance} wallet={wallet} payments={payments}/> : <>
       <div className="record-toolbar">
         <label>Search {table.name.toLowerCase()}
