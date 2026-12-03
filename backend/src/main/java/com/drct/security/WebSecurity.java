@@ -4,6 +4,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -27,8 +29,19 @@ class WebSecurity {
     }
 
     @Bean ApplicationRunner bootstrap(JdbcClient db, PasswordEncoder encoder,
-            @Value("${DRCT_ADMIN_PASSWORD:}") String password) {
+            @Value("${DRCT_ADMIN_PASSWORD:}") String password,
+            @Value("${DRCT_DEMO_RESET_ADMIN:false}") boolean resetAdmin, Environment environment) {
         return args -> {
+            if (resetAdmin && environment.acceptsProfiles(Profiles.of("demo")) && !password.isEmpty()) {
+                db.sql("""
+                        SELECT password_hash FROM app_user
+                        WHERE username = 'admin' AND role = 'SUPER_ADMIN' AND enabled
+                        """).query(String.class).optional().filter(hash -> !encoder.matches(password, hash))
+                        .ifPresent(hash -> db.sql("""
+                                UPDATE app_user SET password_hash = ?
+                                WHERE username = 'admin' AND role = 'SUPER_ADMIN' AND enabled AND password_hash = ?
+                                """).param(encoder.encode(password)).param(hash).update());
+            }
             if (!password.isEmpty() && !db.sql("""
                     SELECT EXISTS (SELECT 1 FROM app_user WHERE username = 'admin')
                     """).query(Boolean.class).single()) {
