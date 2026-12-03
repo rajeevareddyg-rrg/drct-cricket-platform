@@ -3,31 +3,29 @@ import { test, expect } from '@playwright/test';
 test('public homepage and team sign-in work on mobile', async ({page}) => {
   await page.setViewportSize({width:390,height:844});
   await page.goto('/');
-  await page.getByRole('button',{name:'Team access',exact:true}).click();
+  await page.getByRole('button',{name:'Sign in',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Team portal'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Sign in',exact:true})).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.getByLabel('Username').fill('admin');
   await page.getByLabel('Password').fill(process.env.DRCT_ADMIN_PASSWORD!);
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'Live Google Sheet'})).toBeVisible();
-  await expect(page.getByRole('heading',{name:'Schedule match'})).toHaveCount(0);
-  await page.getByRole('button',{name:'Team operations'}).click();
+  await page.getByRole('button',{name:'Cricket'}).click();
   await expect(page.getByRole('heading',{name:'Schedule match'})).toBeVisible();
   await page.getByRole('button',{name:'Finance operations'}).click();
   await expect(page.getByRole('heading',{name:'Allocate XI fees'})).toBeVisible();
   await page.getByRole('button',{name:'Sign out'}).click();
-  await page.getByRole('button',{name:'Team access',exact:true}).click();
+  await page.getByRole('button',{name:'Sign in',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Sign in',exact:true})).toBeVisible();
 });
 
 test('administrator can schedule, collect wallet funds and reverse match fees', async ({page}) => {
   await page.goto('/');
-  await page.getByRole('button',{name:'Team access',exact:true}).click();
+  await page.getByRole('button',{name:'Sign in',exact:true}).click();
   await page.getByLabel('Username').fill('admin');
   await page.getByLabel('Password').fill(process.env.DRCT_ADMIN_PASSWORD!);
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
-  await page.getByRole('button',{name:'Team operations'}).click();
+  await page.getByRole('button',{name:'Cricket'}).click();
   const fixtureForm = page.locator('form').filter({has:page.getByRole('heading',{name:'Schedule match'})});
   const playerForm = page.locator('form').filter({has:page.getByRole('heading',{name:'Add player'})});
   await playerForm.getByLabel('Name').fill('Browser Test Bowler');
@@ -86,7 +84,7 @@ test('live finance uses workbook records and hides demo payment forms', async ({
     configured:true, checkedAt, tables:[{name:'Payments',headers:['Payment ID','Player Name','Amount'],rows:[['R1','Workbook Player','₹500']]}],
   }}));
   await page.goto('/');
-  await page.getByRole('button',{name:'Team access',exact:true}).click();
+  await page.getByRole('button',{name:'Sign in',exact:true}).click();
   await page.getByLabel('Username').fill('admin');
   await page.getByLabel('Password').fill(process.env.DRCT_ADMIN_PASSWORD!);
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
@@ -94,8 +92,8 @@ test('live finance uses workbook records and hides demo payment forms', async ({
   await expect(page.getByRole('cell',{name:'Workbook Player'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Public site'})).toHaveCount(0);
   await page.reload();
-  await page.getByRole('button',{name:'Team access',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'Squad & matches'})).toBeVisible();
+  await page.getByRole('button',{name:'Team portal',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Squad'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Record payment'})).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Allocate XI fees'})).toHaveCount(0);
 });
