@@ -228,6 +228,18 @@ function App() {
           </select></label>{accountRole==='PLAYER' && <PlayerField players={squad.data ?? []}/>}
           <button className="primary" disabled={pending}>Create account</button>
         </form>}
+        {section==='accounts' && team.data?.configured && <form onSubmit={event => void submit(event,async data => {
+          await api('/users/live-player-link',Object.fromEntries(data));
+          setNotice('Player account linked in Google Sheets.');
+          return false;
+        })}>
+          <h2>Link a player account</h2>
+          <label>Existing player username<input name="username" required autoComplete="off"/></label>
+          <label>Squad player<select name="playerId" required><option value="">Choose a player</option>
+            {team.data.tables.find(table => table.name==='Squad')?.rows.map(row => <option key={row[0]} value={row[0]}>{row[1]} · {row[0]}</option>)}
+          </select></label>
+          <button className="primary" disabled={pending}>Link account</button>
+        </form>}
         {section==='finance' && demoFinance && statement && <div className="portal-statement"><StatementView statement={statement}/></div>}
       </>}
     </main>}
@@ -238,7 +250,7 @@ function App() {
 type LiveTable = {name:string; headers:string[]; rows:string[][]};
 type LiveSnapshot = {configured:boolean; checkedAt:string|null; tables:LiveTable[]; availabilityMatchIds?:string[]};
 
-type PlayerFixture = {id:string;date:string;opponent:string;venue:string;competition:string;availability:string;selection:string};
+type PlayerFixture = {id:string;date:string;opponent:string;venue:string;competition:string;availability:string;selection:string;deadline:string;votingClosed:boolean};
 type PlayerPortal = {configured:boolean;linked:boolean;fixtures:PlayerFixture[];wallet:LiveTable[]};
 
 function PlayerView({mode,portal,failed,loading,demoStatement,refresh}:{
@@ -292,13 +304,20 @@ function PlayerMatch({fixture,refresh}:{fixture:PlayerFixture;refresh:()=>Promis
     <h3>vs {fixture.opponent}</h3>
     <p>{[fixture.date,fixture.venue,fixture.competition].filter(Boolean).join(' · ')}</p>
     <p>Your response: {fixture.availability} · Selection: {fixture.selection}</p>
-    {fixture.selection!=='Unselected' && <p>Choosing Unavailable withdraws your selection.</p>}
+    {fixture.deadline && <p>Voting deadline · {formatDeadline(fixture.deadline)}</p>}
+    {fixture.votingClosed && <p>Voting closed.</p>}
     <div className="record-navigation" role="group" aria-label="Your availability">
-      {['Available','Maybe','Unavailable'].map(choice => <button key={choice} type="button" disabled={saving}
+      {['Available','Maybe','Unavailable'].map(choice => <button key={choice} type="button" disabled={saving || fixture.votingClosed}
         aria-pressed={fixture.availability===choice} onClick={() => void vote(choice)}>{choice}</button>)}
     </div>
     {notice && <p role="status">{notice}</p>}
   </article>;
+}
+
+function formatDeadline(value:string) {
+  const deadline = new Date(value);
+  if (Number.isNaN(deadline.getTime())) return 'Invalid deadline in Google Sheets';
+  return deadline.toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST';
 }
 
 function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<void>}) {
@@ -348,10 +367,29 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
     }
   }
 
+  const controls = snapshot.tables.find(table => table.name==='Match Control')?.rows.filter(row => row[1]===match?.[0]) ?? [];
+  const control = controls[controls.length-1];
+  const published = control?.[3]?.split(',').filter(Boolean) ?? [];
+  const publishedImpact = control?.[4];
+  const waiting = squad.filter(row => !['Available','Maybe','Unavailable'].includes(events.get(row[0])?.[3] ?? ''));
+  async function saveControl(action:'deadline'|'publish',deadline?:string) {
+    setSaving(true);
+    setNotice('');
+    try {
+      await api('/team/live-sheet/match-control',{matchId:match[0],action,deadline,requestId:crypto.randomUUID()});
+      await refresh();
+      setNotice(action==='publish' ? 'Lineup published.' : 'Voting deadline saved.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not save match settings.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function copyLineup() {
     const lines = ['Deccan Raisers vs '+match[2],[match[1],match[3]].filter(Boolean).join(' · '),
-      'Playing XI',...lineup.map((row,index) => (index+1)+'. '+(players.get(row[2]) ?? row[2]))];
-    if (impact) lines.push('Impact: '+(players.get(impact[2]) ?? impact[2]));
+      'Playing XI',...published.map((id,index) => (index+1)+'. '+(players.get(id) ?? id))];
+    if (publishedImpact) lines.push('Impact: '+(players.get(publishedImpact) ?? publishedImpact));
     try {await navigator.clipboard.writeText(lines.join('\n'));setNotice('Lineup copied.');}
     catch {setNotice('Could not copy the lineup.');}
   }
@@ -365,11 +403,27 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
     </select></label>
     <article style={{marginBlock:'1rem'}}><h3>vs {match[2]}</h3><p>{[match[1],match[3],match[4]].filter(Boolean).join(' · ')}</p>
       <p>{[match[5],match[6]].filter(Boolean).join(' · ')}</p>
-      <p>{available} available · {lineup.length}/11 selected</p>
+      <p>{available} available · {waiting.length} awaiting response</p>
+      {waiting.length>0 && <details><summary>Who hasn’t responded</summary><p>{waiting.map(row => row[1]).join(', ')}</p></details>}
+      <h3>Draft lineup</h3><p>{lineup.length}/11 starters selected</p>
       {lineup.length>0 && <ol>{lineup.map(row => <li key={row[2]}>{players.get(row[2]) ?? row[2]}</li>)}</ol>}
       {impact && <p>Impact · {players.get(impact[2]) ?? impact[2]}</p>}
-      {lineup.length>0 && <button onClick={() => void copyLineup()}>Copy lineup</button>}
+      <button className="primary" disabled={saving || lineup.length!==11} onClick={() => void saveControl('publish')}>Publish lineup</button>
+      <h3>Published lineup</h3>
+      {published.length ? <><ol>{published.map(id => <li key={id}>{players.get(id) ?? id}</li>)}</ol>
+        {publishedImpact && <p>Impact · {players.get(publishedImpact) ?? publishedImpact}</p>}
+        <button onClick={() => void copyLineup()}>Copy published lineup</button></> : <p>Lineup pending</p>}
     </article>
+    <form key={'deadline-'+match[0]} onSubmit={event => {
+      event.preventDefault();
+      const value = String(new FormData(event.currentTarget).get('deadline'));
+      void saveControl('deadline',new Date(value+'+05:30').toISOString());
+    }}>
+      <h3>Availability voting</h3>
+      <p>{control?.[2] ? formatDeadline(control[2]) : 'No deadline set'}</p>
+      <label>Set deadline (Bengaluru time)<input type="datetime-local" name="deadline" required/></label>
+      <button disabled={saving}>Save deadline</button>
+    </form>
     {player && <form key={match[0]+'|'+player+'|'+(playerEvent?.[0] ?? '')} onSubmit={event => void save(event)}>
       <h3>Availability and selection</h3>
       <label>Player<select value={player} onChange={event => {setPlayerId(event.target.value);setNotice('');}}>
@@ -461,7 +515,7 @@ function PlayerBalanceTable({title,amountLabel,players}:{title:string;amountLabe
 function LiveSheet({query,title}:{query:{data?:LiveSnapshot;isError:boolean;isPending:boolean};title:string}) {
   const [selection,setSelection] = useState('');
   const [search,setSearch] = useState('');
-  const tables = query.data?.tables.filter(table => table.name!=='Match Day') ?? [];
+  const tables = query.data?.tables.filter(table => !['Match Day','Match Control'].includes(table.name)) ?? [];
   const matchFinance = tables.find(entry => entry.name==='Match finance');
   const wallet = tables.find(entry => entry.name==='Wallet balances');
   const payments = tables.find(entry => entry.name==='Payments');

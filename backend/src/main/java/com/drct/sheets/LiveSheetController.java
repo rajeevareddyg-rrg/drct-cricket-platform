@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -63,6 +64,8 @@ class LiveSheetController {
                     "Match ID", "Match Date", "Opponent", "Account Stage", "Match Cost", "Player Charges",
                     "Fees Covered", "Outstanding", "Team Funding Gap", "Cost Verified", "Receipt Issues")));
 
+    private static final Sheet MATCH_CONTROL = new Sheet("Match Control", "Match Control", "G", List.of(
+            "Request ID", "Match ID", "Vote Deadline", "Published XI", "Impact Player", "Updated At", "Updated By"));
     private static final Sheet PLAYER_LINKS = new Sheet("Portal Accounts", "Portal Accounts", "B",
             List.of("Username", "Player ID"));
     private static final List<Sheet> PERSONAL_FINANCE = List.of(FINANCE.get(2),
@@ -75,6 +78,7 @@ class LiveSheetController {
                     "Player ID", "Payment ID", "Receipt Date", "Match ID", "Amount", "Verification Status")));
 
     private final RestClient sheets;
+    private final JdbcClient db;
     private final String spreadsheetId;
     private final ServiceAccountCredentials credentials;
     private final boolean invalidCredentials;
@@ -82,7 +86,8 @@ class LiveSheetController {
 
     LiveSheetController(@Value("${DRCT_GOOGLE_SHEET_ID:}") String spreadsheetId,
             @Value("${DRCT_GOOGLE_SERVICE_ACCOUNT_JSON:}") String accountJson,
-            @Value("${DRCT_SHEET_WRITES_ENABLED:false}") boolean writesEnabled) {
+            @Value("${DRCT_SHEET_WRITES_ENABLED:false}") boolean writesEnabled, JdbcClient db) {
+        this.db = db;
         this.writesEnabled = writesEnabled;
         this.spreadsheetId = spreadsheetId.strip();
         ServiceAccountCredentials parsed = null;
@@ -156,7 +161,7 @@ class LiveSheetController {
 
     @GetMapping("/api/v1/team/live-sheet")
     ResponseEntity<Snapshot> team() {
-        return read(writesEnabled ? List.of(TEAM.get(0), TEAM.get(1), MATCH_DAY) : TEAM);
+        return read(writesEnabled ? List.of(TEAM.get(0), TEAM.get(1), MATCH_DAY, MATCH_CONTROL) : TEAM);
     }
 
     @GetMapping("/api/v1/finance/live-sheet")
@@ -166,7 +171,7 @@ class LiveSheetController {
 
     @GetMapping("/api/v1/me/live-player")
     ResponseEntity<PlayerPortal> myPortal(Principal actor) {
-        Snapshot data = read(List.of(PLAYER_LINKS, TEAM.get(0), TEAM.get(1), MATCH_DAY)).getBody();
+        Snapshot data = read(List.of(PLAYER_LINKS, TEAM.get(0), TEAM.get(1), MATCH_DAY, MATCH_CONTROL)).getBody();
         if (!data.configured()) return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(new PlayerPortal(false, false, List.of(), List.of()));
         String playerId = linkedPlayer(data.tables().getFirst(), actor.getName());
@@ -183,8 +188,13 @@ class LiveSheetController {
         for (String matchId : data.availabilityMatchIds()) {
             var row = matchRows.stream().filter(match -> match.getFirst().equals(matchId)).findFirst().orElseThrow();
             var event = myEvents.get(matchId);
+            var control = latestControl(data.tables().get(4), matchId);
+            String published = control.get(3);
+            String selection = published.isBlank() ? "Lineup pending"
+                    : List.of(published.split(",")).contains(playerId) ? "Playing XI"
+                    : playerId.equals(control.get(4)) ? "Impact" : "Not selected";
             fixtures.add(new PlayerFixture(matchId, row.get(1), row.get(2), row.get(3), row.get(4),
-                    event == null ? "Unconfirmed" : event.get(3), event == null ? "Unselected" : event.get(4)));
+                    event == null ? "Unconfirmed" : event.get(3), selection, control.get(2), votingClosed(control)));
         }
         var finance = read(PERSONAL_FINANCE).getBody().tables().stream()
                 .map(table -> new Table(table.name(), table.headers().subList(1, table.headers().size()),
@@ -201,7 +211,7 @@ class LiveSheetController {
                 || !List.of("Available", "Maybe", "Unavailable").contains(update.availability())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose Available, Maybe or Unavailable.");
         }
-        Snapshot data = read(List.of(PLAYER_LINKS, TEAM.get(0), MATCH_DAY)).getBody();
+        Snapshot data = read(List.of(PLAYER_LINKS, TEAM.get(0), MATCH_DAY, MATCH_CONTROL)).getBody();
         if (!data.configured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         String playerId = linkedPlayer(data.tables().getFirst(), actor.getName());
         if (playerId == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your account is not linked to a player.");
@@ -214,6 +224,9 @@ class LiveSheetController {
                 return ResponseEntity.noContent().build();
             }
             if (row.get(1).equals(update.matchId()) && row.get(2).equals(playerId)) selection = row.get(4);
+        }
+        if (votingClosed(latestControl(data.tables().get(3), update.matchId()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Voting has closed for this match.");
         }
         if ("Unavailable".equals(update.availability())) selection = "Unselected";
         return saveMatchDay(new MatchDayUpdate(update.requestId(), update.matchId(), playerId, update.availability(), selection), actor);
@@ -237,7 +250,7 @@ class LiveSheetController {
 
     record PlayerAvailability(UUID requestId, String matchId, String availability) {}
     record PlayerFixture(String id, String date, String opponent, String venue, String competition,
-                         String availability, String selection) {}
+                         String availability, String selection, String deadline, boolean votingClosed) {}
     record PlayerPortal(boolean configured, boolean linked, List<PlayerFixture> fixtures, List<Table> wallet) {}
 
     @PostMapping("/api/v1/team/live-sheet/match-day")
@@ -287,12 +300,16 @@ class LiveSheetController {
         var event = new ArrayList<>(request);
         event.add(Instant.now().toString());
         event.add(actor.getName());
+        return append("'Match Day'!A:G", event);
+    }
+
+    private ResponseEntity<Void> append(String range, List<String> event) {
         try {
             credentials.refreshIfExpired();
             sheets.post().uri(builder -> builder.path("/spreadsheets/{id}/values/{range}:append")
                             .queryParam("valueInputOption", "RAW")
                             .queryParam("insertDataOption", "INSERT_ROWS")
-                            .build(spreadsheetId, "'Match Day'!A:G"))
+                            .build(spreadsheetId, range))
                     .headers(headers -> headers.setBearerAuth(credentials.getAccessToken().getTokenValue()))
                     .body(Map.of("values", List.of(event))).retrieve().toBodilessEntity();
             return ResponseEntity.noContent().build();
@@ -304,6 +321,91 @@ class LiveSheetController {
     }
 
     record MatchDayUpdate(UUID requestId, String matchId, String playerId, String availability, String selection) {}
+
+    static List<String> latestControl(Table table, String matchId) {
+        List<String> result = java.util.Collections.nCopies(7, "");
+        for (var row : table.rows()) if (row.get(1).equals(matchId)) result = row;
+        return result;
+    }
+
+    private static boolean votingClosed(List<String> control) {
+        if (control.get(2).isBlank()) return false;
+        try { return !Instant.now().isBefore(Instant.parse(control.get(2))); }
+        catch (DateTimeParseException malformed) { return true; }
+    }
+
+    @PostMapping("/api/v1/team/live-sheet/match-control")
+    synchronized ResponseEntity<Void> updateMatchControl(@RequestBody ControlUpdate update, Principal actor) {
+        requireWrites();
+        if (update.requestId() == null || update.matchId() == null
+                || !List.of("deadline", "publish").contains(update.action() == null ? "" : update.action())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a valid match action.");
+        }
+        var data = team().getBody();
+        var table = data.tables().get(3);
+        for (var row : table.rows()) {
+            if (row.getFirst().equals(update.requestId().toString())) {
+                if (!row.get(1).equals(update.matchId()) || !row.get(6).equals(actor.getName())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "This request ID is already in use.");
+                }
+                return ResponseEntity.noContent().build();
+            }
+        }
+        if (!data.availabilityMatchIds().contains(update.matchId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This fixture is closed.");
+        }
+        var prior = latestControl(table, update.matchId());
+        String deadline = prior.get(2), lineup = prior.get(3), impact = prior.get(4);
+        if ("deadline".equals(update.action())) {
+            if (update.deadline() == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a voting deadline.");
+            deadline = update.deadline().toString();
+        } else {
+            var draft = new java.util.LinkedHashMap<String, String>();
+            for (var row : data.tables().get(2).rows()) {
+                if (row.get(1).equals(update.matchId())) draft.put(row.get(2), row.get(4));
+            }
+            var starters = draft.entrySet().stream().filter(e -> e.getValue().equals("Playing XI")).map(Map.Entry::getKey).toList();
+            var impacts = draft.entrySet().stream().filter(e -> e.getValue().equals("Impact")).map(Map.Entry::getKey).toList();
+            if (starters.size() != 11 || impacts.size() > 1) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Select eleven starters and at most one impact player.");
+            }
+            for (String player : starters) requireSquadPlayer(data.tables().get(0), player);
+            if (!impacts.isEmpty()) requireSquadPlayer(data.tables().get(0), impacts.getFirst());
+            lineup = String.join(",", starters);
+            impact = impacts.isEmpty() ? "" : impacts.getFirst();
+        }
+        return append("'Match Control'!A:G", List.of(update.requestId().toString(), update.matchId(), deadline,
+                lineup, impact, Instant.now().toString(), actor.getName()));
+    }
+
+    @PostMapping("/api/v1/users/live-player-link")
+    synchronized ResponseEntity<Void> linkAccount(@RequestBody AccountLink link) {
+        requireWrites();
+        if (link.username() == null || link.playerId() == null || link.username().isBlank() || link.playerId().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter a portal username and select a player.");
+        }
+        if (!db.sql("SELECT EXISTS (SELECT 1 FROM app_user WHERE username = ? AND role = 'PLAYER' AND enabled)")
+                .param(link.username()).query(Boolean.class).single()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "The enabled player account was not found.");
+        }
+        var data = read(List.of(PLAYER_LINKS, TEAM.get(0))).getBody();
+        requireSquadPlayer(data.tables().get(1), link.playerId());
+        var links = data.tables().getFirst();
+        if (link.playerId().equals(linkedPlayer(links, link.username()))) return ResponseEntity.noContent().build();
+        if (links.rows().stream().anyMatch(row -> row.getFirst().equals(link.username()) || row.get(1).equals(link.playerId()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The username or player already has an account link.");
+        }
+        return append("'Portal Accounts'!A:B", List.of(link.username(), link.playerId()));
+    }
+
+    private void requireWrites() {
+        if (!writesEnabled || credentials == null || spreadsheetId.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Workbook writes are unavailable.");
+        }
+    }
+
+    record ControlUpdate(UUID requestId, String matchId, String action, Instant deadline) {}
+    record AccountLink(String username, String playerId) {}
 
     private ResponseEntity<Snapshot> read(List<Sheet> sources) {
         if (invalidCredentials) {
