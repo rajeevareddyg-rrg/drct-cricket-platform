@@ -7,6 +7,14 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
+import java.util.Comparator;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +38,10 @@ import org.springframework.web.server.ResponseStatusException;
 class LiveSheetController {
     private static final Sheet MATCH_DAY = new Sheet("Match Day", "Match Day", "H", List.of(
             "Request ID", "Match ID", "Player ID", "Availability", "Selection", "Updated At", "Updated By"));
+    private static final ZoneId TEAM_ZONE = ZoneId.of("Asia/Kolkata");
+    private static final DateTimeFormatter MATCH_DATE = new DateTimeFormatterBuilder()
+            .parseCaseInsensitive().appendPattern("dd-MMM-uu").toFormatter(Locale.ENGLISH)
+            .withResolverStyle(ResolverStyle.STRICT);
     private static final String WRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
     private static final String READ_ONLY = "https://www.googleapis.com/auth/spreadsheets.readonly";
     private static final List<Sheet> TEAM = List.of(
@@ -119,6 +131,10 @@ class LiveSheetController {
                 || tables.get(1).rows().stream().noneMatch(row -> row.getFirst().equals(update.matchId()))) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "The match or player no longer exists in the workbook.");
         }
+        if (!snapshot.availabilityMatchIds().contains(update.matchId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Availability is closed for this fixture.");
+        }
+
         var latestSelections = new java.util.HashMap<String, String>();
         for (var row : tables.get(2).rows()) {
             if (row.get(1).equals(update.matchId())) latestSelections.put(row.get(2), row.get(4));
@@ -155,7 +171,7 @@ class LiveSheetController {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The Google Sheets credential is incomplete or invalid.");
         }
         if (credentials == null || spreadsheetId.isEmpty()) {
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Snapshot(false, null, List.of()));
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Snapshot(false, null, List.of(), List.of()));
         }
         try {
             credentials.refreshIfExpired();
@@ -179,10 +195,29 @@ class LiveSheetController {
                 tables.add(toTable(sources.get(i), ranges.get(i).path("values")));
             }
             return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                    .body(new Snapshot(true, Instant.now(), tables));
+                    .body(new Snapshot(true, Instant.now(), tables, tables.stream()
+                            .filter(table -> table.name().equals("Matches")).findFirst()
+                            .map(table -> availabilityMatchIds(table.rows(), LocalDate.now(TEAM_ZONE)))
+                            .orElseGet(List::of)));
         } catch (IOException | RestClientException | IllegalStateException failure) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "The live Google Sheet could not be read.");
         }
+    }
+
+    static List<String> availabilityMatchIds(List<List<String>> rows, LocalDate today) {
+        var upcoming = new ArrayList<Map.Entry<String, LocalDate>>();
+        for (var row : rows) {
+            String status = row.get(5).strip();
+            if (!status.equalsIgnoreCase("Scheduled") && !status.equalsIgnoreCase("Upcoming")) continue;
+            try {
+                LocalDate date = LocalDate.parse(row.get(1).strip(), MATCH_DATE);
+                if (!date.isBefore(today)) upcoming.add(Map.entry(row.getFirst(), date));
+            } catch (DateTimeParseException invalidDate) {
+                // An undated fixture cannot open availability.
+            }
+        }
+        upcoming.sort(Comparator.comparing(Map.Entry::getValue));
+        return upcoming.stream().map(Map.Entry::getKey).toList();
     }
 
     private Table toTable(Sheet source, JsonNode values) {
@@ -205,5 +240,5 @@ class LiveSheetController {
 
     private record Sheet(String tab, String label, String endColumn, List<String> headers) {}
     record Table(String name, List<String> headers, List<List<String>> rows) {}
-    record Snapshot(boolean configured, Instant checkedAt, List<Table> tables) {}
+    record Snapshot(boolean configured, Instant checkedAt, List<Table> tables, List<String> availabilityMatchIds) {}
 }
