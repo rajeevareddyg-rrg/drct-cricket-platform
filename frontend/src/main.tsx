@@ -37,24 +37,21 @@ function DataState({loading,error,empty}:{loading:boolean;error:boolean;empty:st
 }
 
 function App() {
-  const [view,setView] = useState<'home'|'portal'>('home');
   const [portalSection,setPortalSection] = useState<PortalSection>('live');
   const [accountRole,setAccountRole] = useState('PLAYER');
   const [notice,setNotice] = useState('');
-  const squad = useQuery({queryKey:['squad'],queryFn:() => api<Player[]>('/public/squad')});
-  const fixtures = useQuery({queryKey:['fixtures'],queryFn:() => api<Fixture[]>('/public/fixtures')});
-  const session = useQuery({queryKey:['session'],queryFn:() => api<User>('/session'),enabled:view==='portal'});
+  const session = useQuery({queryKey:['session'],queryFn:() => api<User>('/session')});
   const roles = session.data?.roles.map(role => role.authority) ?? [];
   const superAdmin = roles.includes('ROLE_SUPER_ADMIN');
   const teamAccess = roles.some(role => ['ROLE_SUPER_ADMIN','ROLE_ADMIN','ROLE_CAPTAIN'].includes(role));
   const financeAccess = roles.some(role => ['ROLE_SUPER_ADMIN','ROLE_ADMIN','ROLE_FINANCE_MANAGER'].includes(role));
   const team = useQuery({
     queryKey:['live-sheet',session.data?.username,'team'], queryFn:() => api<LiveSnapshot>('/team/live-sheet'),
-    enabled:view==='portal' && teamAccess, refetchInterval:15000, refetchOnMount:'always',
+    enabled:teamAccess, refetchInterval:15000, refetchOnMount:'always',
   });
   const finance = useQuery({
     queryKey:['live-sheet',session.data?.username,'finance'], queryFn:() => api<LiveSnapshot>('/finance/live-sheet'),
-    enabled:view==='portal' && financeAccess, refetchInterval:15000, refetchOnMount:'always',
+    enabled:financeAccess, refetchInterval:15000, refetchOnMount:'always',
   });
   const demoTeam = team.data?.configured === false && !team.isError;
   const demoFinance = finance.data?.configured === false && !finance.isError;
@@ -64,27 +61,28 @@ function App() {
   if (financeAccess) sections.push({key:'finance',label:demoFinance ? 'Finance operations' : 'Finance'});
   if (superAdmin) sections.push({key:'accounts',label:'Accounts'});
   const section = sections.find(item => item.key === portalSection)?.key ?? sections[0]?.key;
-  const personal = useQuery({queryKey:['personal',session.data?.username],queryFn:() => api<Statement>('/me/statement'),enabled:view==='portal' && roles.includes('ROLE_PLAYER')});
+  const needsDemoOperations = section==='team' && demoTeam || section==='finance' && demoFinance;
+  const squad = useQuery({queryKey:['squad'],queryFn:() => api<Player[]>('/public/squad'),enabled:needsDemoOperations || section==='accounts' && accountRole==='PLAYER'});
+  const fixtures = useQuery({queryKey:['fixtures'],queryFn:() => api<Fixture[]>('/public/fixtures'),enabled:needsDemoOperations});
+  const personal = useQuery({queryKey:['personal',session.data?.username],queryFn:() => api<Statement>('/me/statement'),enabled:roles.includes('ROLE_PLAYER')});
   const [statement,setStatement] = useState<Statement>();
   const [paymentRequest,setPaymentRequest] = useState<{signature:string; id:string}>();
   const [pending,setPending] = useState(false);
   const schedule = (fixtures.data ?? []).filter(match => match.status === 'SCHEDULED').reverse();
-  const results = (fixtures.data ?? []).filter(match => match.status === 'COMPLETED');
-  const active = view === 'home';
-  const navigate = (next:'home'|'portal') => {setNotice('');setView(next);};
 
-  async function submit(event:FormEvent<HTMLFormElement>, action:(data:FormData)=>Promise<void>) {
+  async function submit(event:FormEvent<HTMLFormElement>, action:(data:FormData)=>Promise<void|false>) {
     event.preventDefault();
     const form = event.currentTarget;
     setPending(true);
     setNotice('');
-    try { await action(new FormData(form)); setNotice('Saved.'); }
+    try { if (await action(new FormData(form)) !== false) setNotice('Saved.'); }
     catch (error) { setNotice(error instanceof Error ? error.message : 'Request failed.'); }
     finally { setPending(false); }
   }
 
   async function logout() {
     await api('/session/logout',new URLSearchParams());
+    setNotice('');
     client.removeQueries({queryKey:['personal']});
     client.removeQueries({queryKey:['live-sheet']});
     client.setQueryData(['session'],null);
@@ -94,17 +92,8 @@ function App() {
   }
 
   return <>
-    <header><div className="wrap bar"><button className="brand" onClick={() => navigate('home')}><span>DR</span> Deccan Raisers</button>
-      <nav aria-label="Main navigation">{active && <><a href="#fixtures">Fixtures</a><a href="#squad">Squad</a></>}<button onClick={() => navigate(active?'portal':'home')}>{active ? 'Team portal' : 'Public site'}</button></nav>
-    </div></header>
-    {active ? <main>
-      <section className="hero"><div className="wrap"><p className="kicker">BENGALURU CRICKET</p><h1>Deccan<br/><em>Raisers.</em></h1><p>Follow the squad, check upcoming fixtures and see the latest results.</p><a className="primary" href="#fixtures">View fixtures</a></div></section>
-      <div className="wrap stack">
-        <section id="fixtures"><h2>Upcoming fixtures</h2>{schedule.length ? <div className="grid">{schedule.map(fixture => <Match key={fixture.id} fixture={fixture}/>)}</div> : <DataState loading={fixtures.isLoading} error={fixtures.isError} empty="No fixtures scheduled."/>}</section>
-        <section><h2>Latest results</h2>{results.length ? <div className="grid">{results.slice(0,6).map(fixture => <Match key={fixture.id} fixture={fixture}/>)}</div> : <DataState loading={fixtures.isLoading} error={fixtures.isError} empty="No results published."/>}</section>
-        <section id="squad"><h2>The squad</h2>{squad.data?.length ? <div className="grid">{squad.data.map(player => <article key={player.id}><h3>{player.name}</h3><p>{player.role}</p></article>)}</div> : <DataState loading={squad.isLoading} error={squad.isError} empty="No players listed."/>}</section>
-      </div>
-    </main> : <main className="wrap portal">
+    <header><div className="wrap"><div className="brand"><span>DR</span> Deccan Raisers</div></div></header>
+    <main className="wrap portal">
       <div className="bar portal-heading">
         <h1>Team portal</h1>
         {session.data && <div className="portal-account"><span>{session.data.username}</span><button onClick={() => void logout().catch(error => setNotice(error.message))}>Sign out</button></div>}
@@ -113,6 +102,7 @@ function App() {
       {session.isLoading ? <p>Checking session…</p> : !session.data ? <form onSubmit={event => void submit(event,async data => {
         await api('/session/login',new URLSearchParams({username:String(data.get('username')),password:String(data.get('password'))}));
         await session.refetch();
+        return false;
       })}><h2>Sign in</h2><label>Username<input name="username" required autoComplete="username"/></label>
         <label>Password<input name="password" type="password" required autoComplete="current-password"/></label><button className="primary" disabled={pending}>Sign in</button></form> : <>
         {sections.length > 1 && <nav className="portal-navigation" aria-label="Portal sections">
@@ -175,7 +165,7 @@ function App() {
         </form>}
         {section==='finance' && demoFinance && statement && <div className="portal-statement"><StatementView statement={statement}/></div>}
       </>}
-    </main>}
+    </main>
     <footer><div className="wrap">Deccan Raisers Cricket Team · Bengaluru, India</div></footer>
   </>;
 }
@@ -225,10 +215,6 @@ function FixtureField({fixtures}:{fixtures:Fixture[]}) {
 
 function PlayerField({players}:{players:Player[]}) {
   return <label>Player<select name="player" required><option value="">Choose a player</option>{players.map(player => <option value={player.id} key={player.id}>{player.name}</option>)}</select></label>;
-}
-
-function Match({fixture}:{fixture:Fixture}) {
-  return <article><p className="kicker">{fixture.format}</p><h3>vs {fixture.opponent}</h3><p>{date.format(new Date(fixture.startsAt))} IST · {fixture.venue}</p>{fixture.result && <strong>{fixture.result}</strong>}</article>;
 }
 
 function StatementView({statement}:{statement:Statement}) {
