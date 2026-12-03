@@ -11,7 +11,11 @@ test('public site and sign-in work at a mobile viewport', async ({page}) => {
   await page.getByLabel('Username').fill('admin');
   await page.getByLabel('Password').fill(process.env.DRCT_ADMIN_PASSWORD!);
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Live Google Sheet'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Schedule match'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Team operations'}).click();
   await expect(page.getByRole('heading',{name:'Schedule match'})).toBeVisible();
+  await page.getByRole('button',{name:'Finance operations'}).click();
   await expect(page.getByRole('heading',{name:'Allocate XI fees'})).toBeVisible();
   await page.getByRole('button',{name:'Sign out'}).click();
   await expect(page.getByRole('heading',{name:'Sign in',exact:true})).toBeVisible();
@@ -23,6 +27,7 @@ test('administrator can schedule, collect wallet funds and reverse match fees', 
   await page.getByLabel('Username').fill('admin');
   await page.getByLabel('Password').fill(process.env.DRCT_ADMIN_PASSWORD!);
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
+  await page.getByRole('button',{name:'Team operations'}).click();
   const fixtureForm = page.locator('form').filter({has:page.getByRole('heading',{name:'Schedule match'})});
   const playerForm = page.locator('form').filter({has:page.getByRole('heading',{name:'Add player'})});
   await playerForm.getByLabel('Name').fill('Browser Test Bowler');
@@ -35,6 +40,7 @@ test('administrator can schedule, collect wallet funds and reverse match fees', 
   await fixtureForm.getByRole('button',{name:'Schedule',exact:true}).click();
   await expect(page.getByText('Saved.',{exact:true})).toBeVisible();
 
+  await page.getByRole('button',{name:'Finance operations'}).click();
   const payment = page.locator('form').filter({has:page.getByRole('heading',{name:'Record payment'})});
   await payment.getByRole('combobox',{name:'Player',exact:true}).selectOption({label:'Browser Test Bowler'});
   await payment.getByLabel('Amount (paise)').fill('100000');
