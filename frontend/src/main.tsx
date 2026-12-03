@@ -35,7 +35,10 @@ async function api<T>(path:string, body?:object|URLSearchParams):Promise<T> {
 }
 
 type PublicMatch = {id:string;date:string;opponent:string;venue:string;competition:string;result:string;teamScore:string;opponentScore:string};
-type PublicClub = {upcoming:PublicMatch[];results:PublicMatch[];walletBalance:number|null;outstanding:number|null};
+type PublicClub = {upcoming:PublicMatch[];results:PublicMatch[];
+  squad:{name:string;role:string;matchesPlayed:string}[];
+  lineups:{matchId:string;starters:string[];impact:string}[]};
+type CricketPage = 'home'|'squad'|'matches'|'kit';
 
 function ClubHome({club,loading,failed}:{club?:PublicClub;loading:boolean;failed:boolean}) {
   return <main className="wrap portal club-home">
@@ -43,16 +46,12 @@ function ClubHome({club,loading,failed}:{club?:PublicClub;loading:boolean;failed
       <div><h1>Deccan Raisers</h1><p className="muted">Cricket team · Bengaluru</p></div>
     </div>
     {failed && <p role="status">Could not refresh club records.</p>}
-    <div className="club-balance" aria-label="Team balances">
-      <article><p>Player wallet balance</p><strong>{club?.walletBalance == null ? '—' : inr.format(club.walletBalance)}</strong></article>
-      <article><p>Outstanding player dues</p><strong>{club?.outstanding == null ? '—' : inr.format(club.outstanding)}</strong></article>
-    </div>
     <section><h2>Upcoming fixtures</h2>
       {club?.upcoming.length ? <div className="club-fixtures">{club.upcoming.map(match => <ClubMatch key={match.id} match={match}/>)}</div>
         : <DataState loading={loading} error={failed} empty="No upcoming fixtures listed."/>}
     </section>
     <section><h2>Recent results</h2>
-      {club?.results.length ? <div className="club-fixtures">{club.results.map(match => <ClubMatch key={match.id} match={match}/>)}</div>
+      {club?.results.length ? <div className="club-fixtures">{club.results.slice(0,6).map(match => <ClubMatch key={match.id} match={match}/>)}</div>
         : <DataState loading={loading} error={failed} empty="No results listed."/>}
     </section>
   </main>;
@@ -71,12 +70,56 @@ function ClubMatch({match}:{match:PublicMatch}) {
   </article>;
 }
 
+function TeamKit() {
+  return <section className="live-records team-kit" aria-labelledby="team-kit-title">
+    <h2 id="team-kit-title">Team Kit</h2>
+    <img src={jersey} width="1122" height="1402" alt="Deccan Raisers orange and black cricket jersey, trousers and cap"/>
+  </section>;
+}
+
+function PublicCricket({page,club,loading,failed}:{page:Exclude<CricketPage,'home'>;club?:PublicClub;loading:boolean;failed:boolean}) {
+  const [search,setSearch] = useState('');
+  const players = (club?.squad ?? []).filter(player => [player.name,player.role]
+    .some(value => value.toLowerCase().includes(search.trim().toLowerCase())))
+    .sort((a,b) => a.name.localeCompare(b.name));
+  if (page==='kit') return <main className="wrap portal"><TeamKit/></main>;
+  if (page==='squad') return <main className="wrap portal">
+    <h1>Squad</h1>
+    <label>Find a player<input type="search" value={search} onChange={event => setSearch(event.target.value)}/></label>
+    {players.length ? <ul className="squad-grid">
+      {players.map((player,index) => <li className="squad-card" key={player.name+'-'+index}>
+        <div className="squad-player"><div><h3>{player.name}</h3><p>{player.role || 'Player'}</p></div></div>
+        <div className="squad-card-footer"><span>{player.matchesPlayed || '0'} matches played</span></div>
+      </li>)}
+    </ul> : <DataState loading={loading} error={failed} empty={search ? 'No matching players.' : 'No players listed.'}/>}
+  </main>;
+  return <main className="wrap portal club-home">
+    <h1>Fixtures &amp; Results</h1>
+    <section><h2>Upcoming fixtures</h2>
+      {club?.upcoming.length ? <div className="club-fixtures">{club.upcoming.map(match => {
+        const lineup = club.lineups?.find(item => item.matchId===match.id);
+        return <div key={match.id}><ClubMatch match={match}/>
+          {lineup && <details><summary>Published playing XI</summary>
+            <ol>{lineup.starters.map((name,index) => <li key={index}>{name}</li>)}</ol>
+            {lineup.impact && <p>Impact · {lineup.impact}</p>}
+          </details>}
+        </div>;
+      })}</div> : <DataState loading={loading} error={failed} empty="No upcoming fixtures listed."/>}
+    </section>
+    <section><h2>Results</h2>
+      {club?.results.length ? <div className="club-fixtures">{club.results.map(match => <ClubMatch key={match.id} match={match}/>)}</div>
+        : <DataState loading={loading} error={failed} empty="No results listed."/>}
+    </section>
+  </main>;
+}
+
 function DataState({loading,error,empty}:{loading:boolean;error:boolean;empty:string}) {
   return <p className="muted">{loading ? 'Loading…' : error ? 'Could not load. Please try again.' : empty}</p>;
 }
 
 function App() {
   const [showHome,setShowHome] = useState(true);
+  const [cricketPage,setCricketPage] = useState<CricketPage>('home');
   const publicClub = useQuery({queryKey:['public-club'],queryFn:() => api<PublicClub>('/public/club'),
     enabled:showHome,refetchInterval:30000});
   const [portalSection,setPortalSection] = useState<PortalSection>('live');
@@ -142,17 +185,27 @@ function App() {
     setStatement(undefined);
     setPaymentRequest(undefined);
     setPortalSection('live');
+    setCricketPage('home');
     setShowHome(true);
   }
 
   return <>
-    <header><div className="wrap bar"><button className="brand" onClick={() => {setShowHome(true);setNotice('');}} aria-label="Deccan Raisers home"><img className="club-crest" src={crest} alt="" width="48" height="48"/>Deccan Raisers</button>
+    <header><div className="wrap bar"><button className="brand" onClick={() => {setCricketPage('home');setShowHome(true);setNotice('');}} aria-label="Deccan Raisers home"><img className="club-crest" src={crest} alt="" width="48" height="48"/>Deccan Raisers</button>
       <nav aria-label="Main navigation">
-        <button aria-current={showHome ? 'page' : undefined} onClick={() => {setShowHome(true);setNotice('');}}>Home</button>
+        <button aria-current={showHome && cricketPage==='home' ? 'page' : undefined} onClick={() => {setCricketPage('home');setShowHome(true);setNotice('');}}>Home</button>
         {showHome && <button aria-label="Open Finance" onClick={() => {setPortalSection('finance');setShowHome(false);setNotice('');}}>Finance</button>}
         {showHome && <button onClick={() => {setPortalSection(teamAccess ? 'team' : 'my-matches');setShowHome(false);setNotice('');}}>{session.data ? 'Team portal' : 'Sign in'}</button>}
-      </nav></div></header>
-    {showHome ? <ClubHome club={publicClub.data} loading={publicClub.isPending} failed={publicClub.isError}/> : <main className="wrap portal">
+      </nav></div>
+    {showHome && <nav className="wrap record-navigation" aria-label="Public cricket">
+        {([['squad','Squad'],['matches','Fixtures & Results'],['kit','Team Kit']] as const).map(([key,label]) =>
+          <button key={key} aria-current={showHome && cricketPage===key ? 'page' : undefined}
+            onClick={() => {setCricketPage(key);setShowHome(true);setNotice('');}}>{label}</button>)}
+    </nav>}
+    </header>
+    {showHome ? (cricketPage==='home' ?
+      <ClubHome club={publicClub.data} loading={publicClub.isPending} failed={publicClub.isError}/> :
+      <PublicCricket key={cricketPage} page={cricketPage} club={publicClub.data}
+        loading={publicClub.isPending} failed={publicClub.isError}/>) : <main className="wrap portal">
       <div className="bar portal-heading">
         <h1>Team portal</h1>
         {session.data && <div className="portal-account"><span>{session.data.username}</span><button onClick={() => void logout().catch(error => setNotice(error.message))}>Sign out</button></div>}
@@ -221,10 +274,7 @@ function App() {
             setStatement(await api('/finance/players/'+Number(data.get('player'))));
           })}><h2>Player statement</h2><PlayerField players={squad.data ?? []}/><button className="primary" disabled={pending}>View statement</button></form>
         </div>}
-        {section==='kit' && <section className="live-records team-kit" aria-labelledby="team-kit-title">
-          <h2 id="team-kit-title">Team Kit</h2>
-          <img src={jersey} width="1122" height="1402" alt="Deccan Raisers orange and black cricket jersey, trousers and cap"/>
-        </section>}
+        {section==='kit' && <TeamKit/>}
         {section==='accounts' && <form onSubmit={event => void submit(event,async data => {
           const account = Object.fromEntries(data);
           await api('/users',{...account,playerId:accountRole==='PLAYER' ? Number(account.player) : null});

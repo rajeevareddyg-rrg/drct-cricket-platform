@@ -113,9 +113,10 @@ class LiveSheetController {
 
     @GetMapping("/api/v1/public/club")
     ResponseEntity<PublicClub> publicClub() {
-        var snapshot = read(List.of(TEAM.get(1), FINANCE.get(2))).getBody();
+        var snapshot = read(writesEnabled ? List.of(TEAM.get(1), TEAM.getFirst(), MATCH_CONTROL)
+                : List.of(TEAM.get(1), TEAM.getFirst())).getBody();
         if (snapshot == null || !snapshot.configured()) return ResponseEntity.ok()
-                .cacheControl(CacheControl.noStore()).body(new PublicClub(List.of(), List.of(), null, null));
+                .cacheControl(CacheControl.noStore()).body(new PublicClub(List.of(), List.of(), List.of(), List.of()));
         var matches = snapshot.tables().getFirst().rows();
         var byId = new java.util.HashMap<String, List<String>>();
         matches.forEach(row -> byId.put(row.getFirst(), row));
@@ -124,10 +125,26 @@ class LiveSheetController {
         var results = matches.stream().filter(row -> "Completed".equalsIgnoreCase(row.get(5).strip()))
                 .filter(row -> parseMatchDate(row.get(1)) != null)
                 .sorted(Comparator.comparing((List<String> row) -> parseMatchDate(row.get(1))).reversed())
-                .limit(6).map(LiveSheetController::publicMatch).toList();
-        var wallet = snapshot.tables().get(1);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new PublicClub(upcoming, results,
-                publicTotal(wallet, "Current Wallet"), publicTotal(wallet, "Total Outstanding")));
+                .map(LiveSheetController::publicMatch).toList();
+        var squad = snapshot.tables().get(1);
+        var names = new java.util.HashMap<String, String>();
+        squad.rows().forEach(row -> names.put(row.getFirst(), row.get(1)));
+        var players = squad.rows().stream().filter(row -> !"Inactive".equalsIgnoreCase(row.get(2).strip()))
+                .map(row -> new PublicPlayer(row.get(1), row.get(3), row.get(4))).toList();
+        var lineups = new ArrayList<PublicLineup>();
+        if (writesEnabled) {
+            for (var match : upcoming) {
+                var control = latestControl(snapshot.tables().get(2), match.id());
+                if (control.get(3).isBlank()) continue;
+                var starters = java.util.Arrays.stream(control.get(3).split(","))
+                        .map(String::strip).filter(names::containsKey).map(names::get).toList();
+                if (!starters.isEmpty()) {
+                    lineups.add(new PublicLineup(match.id(), starters, names.getOrDefault(control.get(4), "")));
+                }
+            }
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new PublicClub(upcoming, results, players, lineups));
     }
 
     private static LocalDate parseMatchDate(String value) {
@@ -140,22 +157,10 @@ class LiveSheetController {
                 row.get(6), row.get(7), row.get(8));
     }
 
-    private static java.math.BigDecimal publicTotal(Table table, String column) {
-        int index = table.headers().indexOf(column);
-        if (index < 0 || table.rows().isEmpty()) return null;
-        var total = java.math.BigDecimal.ZERO;
-        for (var row : table.rows()) {
-            try {
-                total = total.add(new java.math.BigDecimal(row.get(index).replaceAll("[₹,\\s]", "")));
-            } catch (NumberFormatException invalidAmount) {
-                return null;
-            }
-        }
-        return total;
-    }
-
     record PublicClub(List<PublicMatch> upcoming, List<PublicMatch> results,
-                      java.math.BigDecimal walletBalance, java.math.BigDecimal outstanding) {}
+                      List<PublicPlayer> squad, List<PublicLineup> lineups) {}
+    record PublicPlayer(String name, String role, String matchesPlayed) {}
+    record PublicLineup(String matchId, List<String> starters, String impact) {}
     record PublicMatch(String id, String date, String opponent, String venue, String competition,
                        String result, String teamScore, String opponentScore) {}
 

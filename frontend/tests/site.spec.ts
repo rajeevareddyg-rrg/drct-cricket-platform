@@ -2,8 +2,21 @@ import { test, expect } from '@playwright/test';
 
 test('public homepage and team sign-in work on mobile', async ({page}) => {
   await page.setViewportSize({width:390,height:844});
+  await page.route('**/api/v1/public/club', route => route.fulfill({json:{
+    upcoming:[{id:'M1',date:'10-Feb-27',opponent:'Public Opponent',venue:'Ground',competition:'League'}],
+    results:[],squad:[{name:'Public Player',role:'Bowler',matchesPlayed:'5'}],
+    lineups:[{matchId:'M1',starters:['Public Player'],impact:''}],
+  }}));
   await page.goto('/');
-  await page.getByRole('button',{name:'Sign in',exact:true}).click();
+  await page.getByRole('button',{name:'Squad',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Public Player'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Add player',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Fixtures & Results',exact:true}).click();
+  await page.getByText('Published playing XI',{exact:true}).click();
+  await expect(page.getByRole('listitem').filter({hasText:'Public Player'})).toBeVisible();
+  await page.getByRole('button',{name:'Team Kit',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Team Kit'})).toBeVisible();
+  await page.getByRole('button',{name:'Open Finance',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Team portal'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Sign in',exact:true})).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
