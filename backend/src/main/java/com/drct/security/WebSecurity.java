@@ -29,10 +29,9 @@ class WebSecurity {
     @Bean ApplicationRunner bootstrap(JdbcClient db, PasswordEncoder encoder,
             @Value("${DRCT_ADMIN_PASSWORD:}") String password) {
         return args -> {
-            if (!password.isEmpty()) {
-                if (password.length() < 16 || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
-                    throw new IllegalArgumentException("Bootstrap password must be 16 characters or longer and at most 72 bytes");
-                }
+            if (!password.isEmpty() && !db.sql("""
+                    SELECT EXISTS (SELECT 1 FROM app_user WHERE username = 'admin')
+                    """).query(Boolean.class).single()) {
                 db.sql("""
                         INSERT INTO app_user(username,password_hash,role) VALUES ('admin',?,'SUPER_ADMIN')
                         ON CONFLICT (username) DO NOTHING
