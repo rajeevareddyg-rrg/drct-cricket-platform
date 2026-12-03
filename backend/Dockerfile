@@ -16,6 +16,10 @@ RUN mvn -B -DskipTests package
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=backend /backend/target/drct-platform-*.jar app.jar
+RUN printf '%s\n' '#!/bin/sh' 'set -eu' \
+    'database_address=${DRCT_RENDER_DATABASE_URL#*@}' \
+    'export DRCT_DB_URL="jdbc:postgresql://$database_address"' \
+    'exec java -jar /app/app.jar' > /app/start-render && chmod 755 /app/start-render
 USER 10001
 EXPOSE 8080
 ENTRYPOINT ["java","-jar","/app/app.jar"]
