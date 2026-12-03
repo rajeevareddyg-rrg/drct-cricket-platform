@@ -38,14 +38,18 @@ type PublicMatch = {id:string;date:string;opponent:string;venue:string;competiti
 type PublicClub = {upcoming:PublicMatch[];results:PublicMatch[];
   squad:{name:string;role:string;matchesPlayed:string}[];
   lineups:{matchId:string;starters:string[];impact:string}[]};
-type CricketPage = 'home'|'squad'|'matches'|'kit';
+type CricketPage = 'home'|'squad'|'matches'|'kit'|'balances';
+type PublicBalance = {name:string;value:number};
+type PublicBalanceSummary = {outstanding:PublicBalance[];wallets:PublicBalance[]};
+type BalanceQuery = {data?:PublicBalanceSummary|null;isPending:boolean;isError:boolean};
 
-function ClubHome({club,loading,failed}:{club?:PublicClub;loading:boolean;failed:boolean}) {
+function ClubHome({club,loading,failed,balances}:{club?:PublicClub;loading:boolean;failed:boolean;balances:BalanceQuery}) {
   return <main className="wrap portal club-home">
     <div className="club-intro">
       <div><h1>Deccan Raisers</h1><p className="muted">Cricket team · Bengaluru</p></div>
     </div>
     {failed && <p role="status">Could not refresh club records.</p>}
+    <section><h2>Balance summary</h2><PublicBalances query={balances}/></section>
     <section><h2>Upcoming fixtures</h2>
       {club?.upcoming.length ? <div className="club-fixtures">{club.upcoming.map(match => <ClubMatch key={match.id} match={match}/>)}</div>
         : <DataState loading={loading} error={failed} empty="No upcoming fixtures listed."/>}
@@ -77,7 +81,7 @@ function TeamKit() {
   </section>;
 }
 
-function PublicCricket({page,club,loading,failed}:{page:Exclude<CricketPage,'home'>;club?:PublicClub;loading:boolean;failed:boolean}) {
+function PublicCricket({page,club,loading,failed}:{page:Exclude<CricketPage,'home'|'balances'>;club?:PublicClub;loading:boolean;failed:boolean}) {
   const [search,setSearch] = useState('');
   const players = (club?.squad ?? []).filter(player => [player.name,player.role]
     .some(value => value.toLowerCase().includes(search.trim().toLowerCase())))
@@ -120,6 +124,9 @@ function DataState({loading,error,empty}:{loading:boolean;error:boolean;empty:st
 function App() {
   const [showHome,setShowHome] = useState(true);
   const [cricketPage,setCricketPage] = useState<CricketPage>('home');
+  const publicBalances = useQuery({queryKey:['public-balance-summary'],
+    queryFn:async () => (await api<PublicBalanceSummary|undefined>('/public/balance-summary')) ?? null,
+    enabled:showHome && (cricketPage==='home' || cricketPage==='balances'),refetchInterval:30000});
   const publicClub = useQuery({queryKey:['public-club'],queryFn:() => api<PublicClub>('/public/club'),
     enabled:showHome,refetchInterval:30000});
   const [portalSection,setPortalSection] = useState<PortalSection>('live');
@@ -197,13 +204,16 @@ function App() {
         {showHome && <button onClick={() => {setPortalSection(teamAccess ? 'team' : 'my-matches');setShowHome(false);setNotice('');}}>{session.data ? 'Team portal' : 'Sign in'}</button>}
       </nav></div>
     {showHome && <nav className="wrap record-navigation" aria-label="Public cricket">
-        {([['squad','Squad'],['matches','Fixtures & Results'],['kit','Team Kit']] as const).map(([key,label]) =>
+        {([['squad','Squad'],['matches','Fixtures & Results'],['kit','Team Kit'],['balances','Balance Summary']] as const).map(([key,label]) =>
           <button key={key} aria-current={showHome && cricketPage===key ? 'page' : undefined}
             onClick={() => {setCricketPage(key);setShowHome(true);setNotice('');}}>{label}</button>)}
     </nav>}
     </header>
     {showHome ? (cricketPage==='home' ?
-      <ClubHome club={publicClub.data} loading={publicClub.isPending} failed={publicClub.isError}/> :
+      <ClubHome club={publicClub.data} loading={publicClub.isPending} failed={publicClub.isError} balances={publicBalances}/> :
+      cricketPage==='balances' ? <main className="wrap portal club-home">
+        <h1>Balance Summary</h1><PublicBalances query={publicBalances}/>
+      </main> :
       <PublicCricket key={cricketPage} page={cricketPage} club={publicClub.data}
         loading={publicClub.isPending} failed={publicClub.isError}/>) : <main className="wrap portal">
       <div className="bar portal-heading">
@@ -561,12 +571,29 @@ function FinanceSummary({matches,wallet,payments}:{matches:LiveTable;wallet:Live
   </div>;
 }
 
-function PlayerBalanceTable({title,amountLabel,players}:{title:string;amountLabel:string;players:{id:string;name:string;value:number}[]}) {
+function PublicBalances({query}:{query:BalanceQuery}) {
+  if (!query.data) return <DataState loading={query.isPending} error={query.isError} empty="No balance summary is available."/>;
+  const tables = [
+    {title:'Outstanding dues',amountLabel:'Amount owed',rows:query.data.outstanding},
+    {title:'Positive wallet balances',amountLabel:'Wallet balance',rows:query.data.wallets},
+  ];
+  return <>
+    {query.isError && <p role="status">Could not refresh balances. Showing the last successful update.</p>}
+    <div className="finance-detail-grid">
+      {tables.map(({title,amountLabel,rows}) => <PlayerBalanceTable key={title} title={title} amountLabel={amountLabel}
+        players={rows.map((player,index) => ({...player,id:String(index)}))}
+        total={rows.reduce((sum,player) => sum+player.value,0)}/>)}
+    </div>
+  </>;
+}
+
+function PlayerBalanceTable({title,amountLabel,players,total}:{title:string;amountLabel:string;players:{id:string;name:string;value:number}[];total?:number}) {
   return <section>
     <h3>{title}</h3>
-    {players.length ? <div className="record-table player-balances" role="region" aria-label={title} tabIndex={0}>
+    {players.length || total!==undefined ? <div className="record-table player-balances" role="region" aria-label={title} tabIndex={0}>
       <table><thead><tr><th scope="col">Player</th><th scope="col">{amountLabel}</th></tr></thead>
         <tbody>{players.map(player => <tr key={player.id}><td>{player.name}</td><td>{money(player.value)}</td></tr>)}</tbody>
+        {total!==undefined && <tfoot><tr><th scope="row">Total</th><td>{money(total)}</td></tr></tfoot>}
       </table>
     </div> : <p className="muted">No balances to show.</p>}
   </section>;
