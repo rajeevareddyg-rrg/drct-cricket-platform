@@ -262,10 +262,74 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
   </section>;
 }
 
+function sheetRupees(value:string|undefined):number|null {
+  const normalized = value?.trim().replace(/[₹,\s]/g,'');
+  if (!normalized || !/^-?\d+(\.\d{1,2})?$/.test(normalized)) return null;
+  return Math.round(Number(normalized)*100);
+}
+
+function financeSum(table:LiveTable, column:string, rows=table.rows):number|null {
+  const index = table.headers.indexOf(column);
+  if (index<0) return null;
+  let total = 0;
+  for (const row of rows) {
+    const amount = sheetRupees(row[index]);
+    if (amount===null) return null;
+    total += amount;
+  }
+  return total;
+}
+
+function FinanceSummary({matches,wallet,payments}:{matches:LiveTable;wallet:LiveTable;payments:LiveTable}) {
+  const stages = matches.headers.indexOf('Account Stage');
+  const tracked = matches.rows.filter(row => ['Accounts Open','Settled','Accounts Closed'].includes(row[stages]));
+  const amount = (value:number|null) => value===null ? '—' : money(value);
+  const outstandingIndex = wallet.headers.indexOf('Total Outstanding');
+  const playerIndex = wallet.headers.indexOf('Player');
+  const duePlayers = wallet.rows.flatMap(row => {
+    const due = sheetRupees(row[outstandingIndex]);
+    return due!==null && due>0 ? [{id:row[0],name:row[playerIndex],due}] : [];
+  }).sort((a,b) => b.due-a.due);
+  const verification = payments.headers.indexOf('Verification Status');
+  const receiptReview = verification<0 ? null : payments.rows.filter(row => row[verification]?.trim().toLowerCase()!=='verified').length;
+  const costs = matches.headers.indexOf('Cost Verified');
+  const costReview = costs<0 ? null : tracked.filter(row => row[costs]?.trim().toLowerCase()!=='verified').length;
+  const metrics = [
+    ['Recorded match costs', financeSum(matches,'Match Cost',tracked)],
+    ['Player fees charged', financeSum(matches,'Player Charges',tracked)],
+    ['Fees covered', financeSum(matches,'Fees Covered',tracked)],
+    ['Player dues', financeSum(wallet,'Total Outstanding')],
+    ['Wallets applied to fees', financeSum(wallet,'Wallet Used')],
+    ['Direct payments recorded', financeSum(wallet,'Direct Paid')],
+    ['Current player wallets', financeSum(wallet,'Current Wallet')],
+    ['Team funding gap', financeSum(matches,'Team Funding Gap',tracked)],
+  ] as const;
+  return <div className="finance-summary">
+    <div className="grid">
+      {metrics.map(([name,value]) => <article key={name}><p>{name}</p><h3>{amount(value)}</h3></article>)}
+    </div>
+    <p className="muted">Fees covered include wallet deductions and direct payments. Wallet balances are amounts held for players.</p>
+    <h3>Outstanding by player</h3>
+    {duePlayers.length>0 ? <div className="record-table" role="region" aria-label="Player dues" tabIndex={0}>
+      <table><thead><tr><th scope="col">Player</th><th scope="col">Outstanding</th></tr></thead>
+        <tbody>{duePlayers.map(player => <tr key={player.id}><td>{player.name}</td><td>{money(player.due)}</td></tr>)}</tbody></table>
+    </div> : <p className="muted">No positive player dues recorded.</p>}
+    <p className="muted">{tracked.length} matches with tracked accounts
+      {costReview!==null && <> · {costReview} costs without verification</>}
+      {receiptReview!==null && <> · {receiptReview} payment entries without verified receipts</>}
+    </p>
+  </div>;
+}
+
 function LiveSheet({query,title}:{query:{data?:LiveSnapshot;isError:boolean;isPending:boolean};title:string}) {
   const [selection,setSelection] = useState('');
   const [search,setSearch] = useState('');
   const tables = query.data?.tables.filter(table => table.name!=='Match Day') ?? [];
+  const matchFinance = tables.find(entry => entry.name==='Match finance');
+  const wallet = tables.find(entry => entry.name==='Wallet balances');
+  const payments = tables.find(entry => entry.name==='Payments');
+  const showSummary = title==='Finance' && matchFinance && wallet && payments;
+  const summaryActive = showSummary && (selection==='' || selection==='Summary');
   const table = tables.find(entry => entry.name === selection) ?? tables[0];
   const term = search.trim().toLowerCase();
   const rows = table?.rows.filter(row => row.some(value => value.toLowerCase().includes(term))) ?? [];
@@ -278,9 +342,11 @@ function LiveSheet({query,title}:{query:{data?:LiveSnapshot;isError:boolean;isPe
     {table && <>
       <p className="muted">Make changes in Google Sheets. This view refreshes automatically.</p>
       <nav aria-label="Live sheet views" className="record-navigation">
-        {tables.map(entry => <button key={entry.name} aria-pressed={entry === table}
+        {showSummary && <button aria-pressed={Boolean(summaryActive)} onClick={() => setSelection('Summary')}>Summary</button>}
+        {tables.map(entry => <button key={entry.name} aria-pressed={!summaryActive && entry === table}
           onClick={() => {setSelection(entry.name); setSearch('');}}>{entry.name}</button>)}
       </nav>
+      {summaryActive && matchFinance && wallet && payments ? <FinanceSummary matches={matchFinance} wallet={wallet} payments={payments}/> : <>
       <div className="record-toolbar">
         <label>Search {table.name.toLowerCase()}
           <input type="search" value={search} onChange={event => setSearch(event.target.value)}/>
@@ -294,6 +360,7 @@ function LiveSheet({query,title}:{query:{data?:LiveSnapshot;isError:boolean;isPe
           <tbody>{rows.length===0 && <tr><td colSpan={table.headers.length}>No matching records.</td></tr>}{rows.map(row => <tr key={row[0]}>{row.map((value,index) => <td key={table.headers[index]}>{value || '—'}</td>)}</tr>)}</tbody>
         </table>
       </div>
+      </>}
     </>}
   </section>;
 }

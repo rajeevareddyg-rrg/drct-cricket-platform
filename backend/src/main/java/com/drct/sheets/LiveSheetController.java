@@ -57,7 +57,11 @@ class LiveSheetController {
                     "Transaction ID", "Transaction Date", "Player Name", "Transaction Type",
                     "Amount", "Match ID", "Verification Status")),
             new Sheet("💳 PLAYER WALLET", "Wallet balances", "M", List.of(
-                    "Player ID", "Player", "Current Wallet", "Total Outstanding", "Wallet Status")));
+                    "Player ID", "Player", "Current Wallet", "Total Outstanding", "Wallet Status",
+                    "Wallet Used", "Direct Paid")),
+            new Sheet("Matches", "Match finance", "AC", List.of(
+                    "Match ID", "Match Date", "Opponent", "Account Stage", "Match Cost", "Player Charges",
+                    "Fees Covered", "Outstanding", "Team Funding Gap", "Cost Verified", "Receipt Issues")));
 
     private final RestClient sheets;
     private final String spreadsheetId;
