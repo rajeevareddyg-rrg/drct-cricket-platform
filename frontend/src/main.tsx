@@ -68,6 +68,7 @@ function App() {
   async function logout() {
     await api('/session/logout',new URLSearchParams());
     client.removeQueries({queryKey:['personal']});
+    client.removeQueries({queryKey:['live-sheet']});
     client.setQueryData(['session'],null);
     setStatement(undefined);
     setPaymentRequest(undefined);
@@ -94,6 +95,7 @@ function App() {
         <label>Password<input name="password" type="password" required autoComplete="current-password"/></label><button className="primary" disabled={pending}>Sign in</button></form> : <>
         <div className="bar"><p>Signed in as {session.data.username}</p><button onClick={() => void logout().catch(error => setNotice(error.message))}>Sign out</button></div>
         {roles.includes('ROLE_PLAYER') && (personal.data ? <StatementView statement={personal.data}/> : <DataState loading={personal.isLoading} error={personal.isError} empty="No statement available."/>)}
+        {(teamAccess || financeAccess) && <LiveSheet key={session.data.username} username={session.data.username} teamAccess={teamAccess} financeAccess={financeAccess}/>}
         {teamAccess && <div className="grid">
           <form onSubmit={event => void submit(event,async data => {
             await api('/team/players',Object.fromEntries(data)); await squad.refetch();
@@ -148,6 +150,52 @@ function App() {
     </main>}
     <footer><div className="wrap">Deccan Raisers Cricket Team · Bengaluru, India</div></footer>
   </>;
+}
+
+type LiveTable = {name:string; headers:string[]; rows:string[][]};
+type LiveSnapshot = {configured:boolean; checkedAt:string|null; tables:LiveTable[]};
+
+function LiveSheet({username,teamAccess,financeAccess}:{username:string;teamAccess:boolean;financeAccess:boolean}) {
+  const [selection,setSelection] = useState('');
+  const [search,setSearch] = useState('');
+  const team = useQuery({
+    queryKey:['live-sheet',username,'team'], queryFn:() => api<LiveSnapshot>('/team/live-sheet'),
+    enabled:teamAccess, refetchInterval:15000, refetchOnMount:'always',
+  });
+  const finance = useQuery({
+    queryKey:['live-sheet',username,'finance'], queryFn:() => api<LiveSnapshot>('/finance/live-sheet'),
+    enabled:financeAccess, refetchInterval:15000, refetchOnMount:'always',
+  });
+  const sources = [...(teamAccess ? [team] : []), ...(financeAccess ? [finance] : [])];
+  const tables = sources.flatMap(source => source.data?.tables ?? []);
+  const table = tables.find(entry => entry.name === selection) ?? tables[0];
+  const source = sources.find(query => query.data?.tables.some(entry => entry.name === table?.name));
+  const term = search.trim().toLowerCase();
+  const rows = table?.rows.filter(row => row.some(value => value.toLowerCase().includes(term))) ?? [];
+  const checkedAt = source?.data?.checkedAt;
+  const failed = sources.some(query => query.isError);
+  return <section aria-labelledby="live-sheet-title">
+    <h2 id="live-sheet-title">Live Google Sheet</h2>
+    {failed && <p role="status">A live sheet read failed. Available records are from the last successful check.</p>}
+    {!table && !failed && <p role="status">{sources.some(query => query.isPending) ? 'Connecting…' : 'Google Sheets connection is awaiting setup.'}</p>}
+    {table && <>
+      <nav aria-label="Live sheet views" style={{flexWrap:'wrap'}}>
+        {tables.map(entry => <button key={entry.name} aria-pressed={entry === table}
+          onClick={() => {setSelection(entry.name); setSearch('');}}>{entry.name}</button>)}
+      </nav>
+      <label style={{maxWidth:'20rem',marginBlock:'1rem'}}>Search {table.name.toLowerCase()}
+        <input type="search" value={search} onChange={event => setSearch(event.target.value)}/>
+      </label>
+      <p className="muted" role="status">{rows.length} of {table.rows.length} records
+        {checkedAt && <> · Checked {new Date(checkedAt).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})} IST</>}
+      </p>
+      <div role="region" aria-label={table.name} tabIndex={0} style={{overflowX:'auto'}}>
+        <table><thead><tr>{table.headers.map(header => <th scope="col" key={header}>{header}</th>)}</tr></thead>
+          <tbody>{rows.map(row => <tr key={row[0]}>{row.map((value,index) => <td key={table.headers[index]}>{value || '—'}</td>)}</tr>)}</tbody>
+        </table>
+      </div>
+    </>}
+  </section>;
 }
 
 function FixtureField({fixtures}:{fixtures:Fixture[]}) {
