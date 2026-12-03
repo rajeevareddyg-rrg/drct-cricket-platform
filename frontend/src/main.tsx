@@ -6,6 +6,7 @@ import './style.css';
 type Player = { id:number; name:string; role:string };
 type Fixture = { id:number; opponent:string; venue:string; startsAt:string; format:string; status:string; result:string|null };
 type User = { username:string; roles:{authority:string}[] };
+type PortalSection = 'live'|'team'|'finance'|'accounts';
 type Statement = { balance:{wallet:number; dues:number}; entries:{id:number; kind:string; walletDelta:number; duesDelta:number}[] };
 const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
 const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
@@ -37,6 +38,7 @@ function DataState({loading,error,empty}:{loading:boolean;error:boolean;empty:st
 
 function App() {
   const [view,setView] = useState<'home'|'portal'>('home');
+  const [portalSection,setPortalSection] = useState<PortalSection>('live');
   const [accountRole,setAccountRole] = useState('PLAYER');
   const [notice,setNotice] = useState('');
   const squad = useQuery({queryKey:['squad'],queryFn:() => api<Player[]>('/public/squad')});
@@ -46,6 +48,12 @@ function App() {
   const superAdmin = roles.includes('ROLE_SUPER_ADMIN');
   const teamAccess = roles.some(role => ['ROLE_SUPER_ADMIN','ROLE_ADMIN','ROLE_CAPTAIN'].includes(role));
   const financeAccess = roles.some(role => ['ROLE_SUPER_ADMIN','ROLE_ADMIN','ROLE_FINANCE_MANAGER'].includes(role));
+  const sections: {key:PortalSection; label:string}[] = [];
+  if (teamAccess || financeAccess) sections.push({key:'live',label:'Live records'});
+  if (teamAccess) sections.push({key:'team',label:'Team operations'});
+  if (financeAccess) sections.push({key:'finance',label:'Finance operations'});
+  if (superAdmin) sections.push({key:'accounts',label:'Accounts'});
+  const section = sections.find(item => item.key === portalSection)?.key ?? sections[0]?.key;
   const personal = useQuery({queryKey:['personal',session.data?.username],queryFn:() => api<Statement>('/me/statement'),enabled:view==='portal' && roles.includes('ROLE_PLAYER')});
   const [statement,setStatement] = useState<Statement>();
   const [paymentRequest,setPaymentRequest] = useState<{signature:string; id:string}>();
@@ -72,6 +80,7 @@ function App() {
     client.setQueryData(['session'],null);
     setStatement(undefined);
     setPaymentRequest(undefined);
+    setPortalSection('live');
   }
 
   return <>
@@ -85,18 +94,25 @@ function App() {
         <section><h2>Latest results</h2>{results.length ? <div className="grid">{results.slice(0,6).map(fixture => <Match key={fixture.id} fixture={fixture}/>)}</div> : <DataState loading={fixtures.isLoading} error={fixtures.isError} empty="No results published."/>}</section>
         <section id="squad"><h2>The squad</h2>{squad.data?.length ? <div className="grid">{squad.data.map(player => <article key={player.id}><h3>{player.name}</h3><p>{player.role}</p></article>)}</div> : <DataState loading={squad.isLoading} error={squad.isError} empty="No players listed."/>}</section>
       </div>
-    </main> : <main className="wrap stack portal">
-      <h1>Team portal</h1>
-      <div aria-live="polite">{notice}</div>
+    </main> : <main className="wrap portal">
+      <div className="bar portal-heading">
+        <h1>Team portal</h1>
+        {session.data && <div className="portal-account"><span>{session.data.username}</span><button onClick={() => void logout().catch(error => setNotice(error.message))}>Sign out</button></div>}
+      </div>
+      {notice && <p className="portal-notice" role="status">{notice}</p>}
       {session.isLoading ? <p>Checking session…</p> : !session.data ? <form onSubmit={event => void submit(event,async data => {
         await api('/session/login',new URLSearchParams({username:String(data.get('username')),password:String(data.get('password'))}));
         await session.refetch();
       })}><h2>Sign in</h2><label>Username<input name="username" required autoComplete="username"/></label>
         <label>Password<input name="password" type="password" required autoComplete="current-password"/></label><button className="primary" disabled={pending}>Sign in</button></form> : <>
-        <div className="bar"><p>Signed in as {session.data.username}</p><button onClick={() => void logout().catch(error => setNotice(error.message))}>Sign out</button></div>
+        {sections.length > 1 && <nav className="portal-navigation" aria-label="Portal sections">
+          {sections.map(item => <button key={item.key} aria-pressed={section===item.key}
+            onClick={() => {setPortalSection(item.key);setNotice('');}}>{item.label}</button>)}
+        </nav>}
+        {(section==='team' || section==='finance') && <p className="portal-context">These operations save to the app database. Use Google Sheets to edit live records.</p>}
         {roles.includes('ROLE_PLAYER') && (personal.data ? <StatementView statement={personal.data}/> : <DataState loading={personal.isLoading} error={personal.isError} empty="No statement available."/>)}
-        {(teamAccess || financeAccess) && <LiveSheet key={session.data.username} username={session.data.username} teamAccess={teamAccess} financeAccess={financeAccess}/>}
-        {teamAccess && <div className="grid">
+        {section==='live' && <LiveSheet key={session.data.username} username={session.data.username} teamAccess={teamAccess} financeAccess={financeAccess}/>}
+        {section==='team' && <div className="grid">
           <form onSubmit={event => void submit(event,async data => {
             await api('/team/players',Object.fromEntries(data)); await squad.refetch();
           })}><h2>Add player</h2><label>Name<input name="name" required maxLength={100}/></label><label>Playing role<input name="role" required maxLength={60}/></label><button className="primary" disabled={pending}>Add player</button></form>
@@ -112,7 +128,7 @@ function App() {
             await api('/team/fixtures/'+Number(data.get('fixture'))+'/result',{result:data.get('result')}); await fixtures.refetch();
           })}><h2>Record result</h2><FixtureField fixtures={schedule}/><label>Result<input name="result" required maxLength={200}/></label><button className="primary" disabled={pending}>Record result</button></form>
         </div>}
-        {financeAccess && <div className="grid">
+        {section==='finance' && <div className="grid">
           <form onSubmit={event => void submit(event,async data => {
             const input = {playerId:Number(data.get('player')),amount:Number(data.get('amount')),fixtureId:data.get('fixture') ? Number(data.get('fixture')) : null};
             const signature = JSON.stringify(input);
@@ -134,7 +150,7 @@ function App() {
             setStatement(await api('/finance/players/'+Number(data.get('player'))));
           })}><h2>Player statement</h2><PlayerField players={squad.data ?? []}/><button className="primary" disabled={pending}>View statement</button></form>
         </div>}
-        {superAdmin && <form onSubmit={event => void submit(event,async data => {
+        {section==='accounts' && <form onSubmit={event => void submit(event,async data => {
           const account = Object.fromEntries(data);
           await api('/users',{...account,playerId:accountRole==='PLAYER' ? Number(account.player) : null});
         })}><h2>Create account</h2><label>Username<input required name="username" autoComplete="off" minLength={3} maxLength={100}/></label>
@@ -145,7 +161,7 @@ function App() {
           </select></label>{accountRole==='PLAYER' && <PlayerField players={squad.data ?? []}/>}
           <button className="primary" disabled={pending}>Create account</button>
         </form>}
-        {statement && <StatementView statement={statement}/>}
+        {section==='finance' && statement && <div className="portal-statement"><StatementView statement={statement}/></div>}
       </>}
     </main>}
     <footer><div className="wrap">Deccan Raisers Cricket Team · Bengaluru, India</div></footer>
@@ -174,24 +190,26 @@ function LiveSheet({username,teamAccess,financeAccess}:{username:string;teamAcce
   const rows = table?.rows.filter(row => row.some(value => value.toLowerCase().includes(term))) ?? [];
   const checkedAt = source?.data?.checkedAt;
   const failed = sources.some(query => query.isError);
-  return <section aria-labelledby="live-sheet-title">
+  return <section className="live-records" aria-labelledby="live-sheet-title">
     <h2 id="live-sheet-title">Live Google Sheet</h2>
     {failed && <p role="status">A live sheet read failed. Available records are from the last successful check.</p>}
     {!table && !failed && <p role="status">{sources.some(query => query.isPending) ? 'Connecting…' : 'Google Sheets connection is awaiting setup.'}</p>}
     {table && <>
-      <nav aria-label="Live sheet views" style={{flexWrap:'wrap'}}>
+      <nav aria-label="Live sheet views" className="record-navigation">
         {tables.map(entry => <button key={entry.name} aria-pressed={entry === table}
           onClick={() => {setSelection(entry.name); setSearch('');}}>{entry.name}</button>)}
       </nav>
-      <label style={{maxWidth:'20rem',marginBlock:'1rem'}}>Search {table.name.toLowerCase()}
-        <input type="search" value={search} onChange={event => setSearch(event.target.value)}/>
-      </label>
-      <p className="muted" role="status">{rows.length} of {table.rows.length} records
-        {checkedAt && <> · Checked {new Date(checkedAt).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})} IST</>}
-      </p>
-      <div role="region" aria-label={table.name} tabIndex={0} style={{overflowX:'auto'}}>
+      <div className="record-toolbar">
+        <label>Search {table.name.toLowerCase()}
+          <input type="search" value={search} onChange={event => setSearch(event.target.value)}/>
+        </label>
+        <p className="muted" role="status">{rows.length} of {table.rows.length} records
+          {checkedAt && <> · Checked {new Date(checkedAt).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})} IST</>}
+        </p>
+      </div>
+      <div className="record-table" role="region" aria-label={table.name} tabIndex={0}>
         <table><thead><tr>{table.headers.map(header => <th scope="col" key={header}>{header}</th>)}</tr></thead>
-          <tbody>{rows.map(row => <tr key={row[0]}>{row.map((value,index) => <td key={table.headers[index]}>{value || '—'}</td>)}</tr>)}</tbody>
+          <tbody>{rows.length===0 && <tr><td colSpan={table.headers.length}>No matching records.</td></tr>}{rows.map(row => <tr key={row[0]}>{row.map((value,index) => <td key={table.headers[index]}>{value || '—'}</td>)}</tr>)}</tbody>
         </table>
       </div>
     </>}
