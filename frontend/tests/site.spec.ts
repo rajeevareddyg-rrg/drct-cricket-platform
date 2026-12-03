@@ -77,9 +77,23 @@ test('administrator can schedule, collect wallet funds and reverse match fees', 
 
 test('live finance uses workbook records and hides demo payment forms', async ({page}) => {
   const checkedAt = '2026-12-03T06:00:00Z';
+  let players = [['P1','Workbook Player','Active','Bowler','5']];
   await page.route('**/api/v1/team/live-sheet', route => route.fulfill({json:{
-    configured:true, checkedAt, tables:[{name:'Squad',headers:['Player ID','Player Name'],rows:[['P1','Workbook Player']]}],
+    configured:true, checkedAt, tables:[{name:'Squad',headers:['Player ID','Player Name','Squad Status','Team Role','Matches Played'],rows:players},
+      {name:'Match Day',headers:[],rows:[]}],
   }}));
+  await page.route('**/api/v1/team/live-sheet/squad', async route => {
+    const change = route.request().postDataJSON();
+    if (change.action==='add') {
+      expect(change).toMatchObject({name:'New batter',role:'Batter'});
+      players = [...players,['P2',change.name,'Active',change.role,'0']];
+    } else {
+      expect(change.playerId).toBe('P2');
+      players = players.map(row => row[0]===change.playerId
+        ? [row[0],row[1],change.action==='remove' ? 'Inactive' : 'Active',row[3],row[4]] : row);
+    }
+    await route.fulfill({status:204});
+  });
   await page.route('**/api/v1/finance/live-sheet', route => route.fulfill({json:{
     configured:true, checkedAt, tables:[{name:'Payments',headers:['Payment ID','Player Name','Amount'],rows:[['R1','Workbook Player','₹500']]}],
   }}));
@@ -93,7 +107,21 @@ test('live finance uses workbook records and hides demo payment forms', async ({
   await expect(page.getByRole('button',{name:'Public site'})).toHaveCount(0);
   await page.reload();
   await page.getByRole('button',{name:'Team portal',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'Squad'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Squad',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Add player',exact:true}).click();
+  await page.getByLabel('Player name').fill('New batter');
+  await page.getByLabel('Team role').fill('Batter');
+  await page.getByRole('button',{name:'Save player'}).click();
+  await expect(page.getByRole('heading',{name:'New batter'})).toBeVisible();
+  await page.getByRole('button',{name:'Remove New batter'}).click();
+  await page.getByRole('button',{name:'Confirm removal'}).click();
+  await expect(page.getByRole('heading',{name:'New batter'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Inactive · 1',exact:true}).click();
+  await page.getByRole('button',{name:'Restore New batter'}).click();
+  await expect(page.getByRole('heading',{name:'New batter'})).toBeVisible();
+  await page.getByRole('searchbox',{name:'Find a player'}).fill('Workbook');
+  await expect(page.getByRole('heading',{name:'New batter'})).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Workbook Player'})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Record payment'})).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Allocate XI fees'})).toHaveCount(0);
 });
