@@ -42,13 +42,26 @@ class LiveSheetController {
     private final RestClient sheets;
     private final String spreadsheetId;
     private final ServiceAccountCredentials credentials;
+    private final boolean invalidCredentials;
 
     LiveSheetController(@Value("${DRCT_GOOGLE_SHEET_ID:}") String spreadsheetId,
-            @Value("${DRCT_GOOGLE_SERVICE_ACCOUNT_JSON:}") String accountJson) throws IOException {
+            @Value("${DRCT_GOOGLE_SERVICE_ACCOUNT_JSON:}") String accountJson) {
         this.spreadsheetId = spreadsheetId.strip();
-        credentials = accountJson.isBlank() ? null : (ServiceAccountCredentials)
-                ServiceAccountCredentials.fromStream(new ByteArrayInputStream(accountJson.getBytes(StandardCharsets.UTF_8)))
+        ServiceAccountCredentials parsed = null;
+        boolean invalid = false;
+        if (!accountJson.isBlank()) {
+            try {
+                parsed = (ServiceAccountCredentials) ServiceAccountCredentials.fromStream(
+                        new ByteArrayInputStream(accountJson.getBytes(StandardCharsets.UTF_8)))
                         .createScoped(List.of(READ_ONLY));
+            } catch (IOException | IllegalArgumentException ex) {
+                invalid = true;
+                org.slf4j.LoggerFactory.getLogger(LiveSheetController.class)
+                        .warn("Invalid Google Sheets service account credential; live Sheet reads are unavailable.");
+            }
+        }
+        credentials = parsed;
+        invalidCredentials = invalid;
         var http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
         var requests = new JdkClientHttpRequestFactory(http);
         requests.setReadTimeout(Duration.ofSeconds(10));
@@ -66,6 +79,9 @@ class LiveSheetController {
     }
 
     private ResponseEntity<Snapshot> read(List<Sheet> sources) {
+        if (invalidCredentials) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The Google Sheets credential is incomplete or invalid.");
+        }
         if (credentials == null || spreadsheetId.isEmpty()) {
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Snapshot(false, null, List.of()));
         }
