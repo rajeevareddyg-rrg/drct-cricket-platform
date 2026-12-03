@@ -48,10 +48,20 @@ function App() {
   const superAdmin = roles.includes('ROLE_SUPER_ADMIN');
   const teamAccess = roles.some(role => ['ROLE_SUPER_ADMIN','ROLE_ADMIN','ROLE_CAPTAIN'].includes(role));
   const financeAccess = roles.some(role => ['ROLE_SUPER_ADMIN','ROLE_ADMIN','ROLE_FINANCE_MANAGER'].includes(role));
+  const team = useQuery({
+    queryKey:['live-sheet',session.data?.username,'team'], queryFn:() => api<LiveSnapshot>('/team/live-sheet'),
+    enabled:view==='portal' && teamAccess, refetchInterval:15000, refetchOnMount:'always',
+  });
+  const finance = useQuery({
+    queryKey:['live-sheet',session.data?.username,'finance'], queryFn:() => api<LiveSnapshot>('/finance/live-sheet'),
+    enabled:view==='portal' && financeAccess, refetchInterval:15000, refetchOnMount:'always',
+  });
+  const demoTeam = team.data?.configured === false && !team.isError;
+  const demoFinance = finance.data?.configured === false && !finance.isError;
   const sections: {key:PortalSection; label:string}[] = [];
-  if (teamAccess || financeAccess) sections.push({key:'live',label:'Live records'});
-  if (teamAccess) sections.push({key:'team',label:'Team operations'});
-  if (financeAccess) sections.push({key:'finance',label:'Finance operations'});
+  if (demoTeam || demoFinance) sections.push({key:'live',label:'Live records'});
+  if (teamAccess) sections.push({key:'team',label:demoTeam ? 'Team operations' : 'Squad & matches'});
+  if (financeAccess) sections.push({key:'finance',label:demoFinance ? 'Finance operations' : 'Finance'});
   if (superAdmin) sections.push({key:'accounts',label:'Accounts'});
   const section = sections.find(item => item.key === portalSection)?.key ?? sections[0]?.key;
   const personal = useQuery({queryKey:['personal',session.data?.username],queryFn:() => api<Statement>('/me/statement'),enabled:view==='portal' && roles.includes('ROLE_PLAYER')});
@@ -109,10 +119,12 @@ function App() {
           {sections.map(item => <button key={item.key} aria-pressed={section===item.key}
             onClick={() => {setPortalSection(item.key);setNotice('');}}>{item.label}</button>)}
         </nav>}
-        {(section==='team' || section==='finance') && <p className="portal-context">These operations save to the app database. Use Google Sheets to edit live records.</p>}
+        {(section==='team' && demoTeam || section==='finance' && demoFinance) && <p className="portal-context">Demo operations use sample club records.</p>}
         {roles.includes('ROLE_PLAYER') && (personal.data ? <StatementView statement={personal.data}/> : <DataState loading={personal.isLoading} error={personal.isError} empty="No statement available."/>)}
-        {section==='live' && <LiveSheet key={session.data.username} username={session.data.username} teamAccess={teamAccess} financeAccess={financeAccess}/>}
-        {section==='team' && <div className="grid">
+        {section==='live' && <LiveSheet key="connection" query={demoTeam ? team : finance} title="Live Google Sheet"/>}
+        {section==='team' && !demoTeam && <LiveSheet key="team" query={team} title="Squad & matches"/>}
+        {section==='finance' && !demoFinance && <LiveSheet key="finance" query={finance} title="Finance"/>}
+        {section==='team' && demoTeam && <div className="grid">
           <form onSubmit={event => void submit(event,async data => {
             await api('/team/players',Object.fromEntries(data)); await squad.refetch();
           })}><h2>Add player</h2><label>Name<input name="name" required maxLength={100}/></label><label>Playing role<input name="role" required maxLength={60}/></label><button className="primary" disabled={pending}>Add player</button></form>
@@ -128,7 +140,7 @@ function App() {
             await api('/team/fixtures/'+Number(data.get('fixture'))+'/result',{result:data.get('result')}); await fixtures.refetch();
           })}><h2>Record result</h2><FixtureField fixtures={schedule}/><label>Result<input name="result" required maxLength={200}/></label><button className="primary" disabled={pending}>Record result</button></form>
         </div>}
-        {section==='finance' && <div className="grid">
+        {section==='finance' && demoFinance && <div className="grid">
           <form onSubmit={event => void submit(event,async data => {
             const input = {playerId:Number(data.get('player')),amount:Number(data.get('amount')),fixtureId:data.get('fixture') ? Number(data.get('fixture')) : null};
             const signature = JSON.stringify(input);
@@ -161,7 +173,7 @@ function App() {
           </select></label>{accountRole==='PLAYER' && <PlayerField players={squad.data ?? []}/>}
           <button className="primary" disabled={pending}>Create account</button>
         </form>}
-        {section==='finance' && statement && <div className="portal-statement"><StatementView statement={statement}/></div>}
+        {section==='finance' && demoFinance && statement && <div className="portal-statement"><StatementView statement={statement}/></div>}
       </>}
     </main>}
     <footer><div className="wrap">Deccan Raisers Cricket Team · Bengaluru, India</div></footer>
@@ -171,30 +183,21 @@ function App() {
 type LiveTable = {name:string; headers:string[]; rows:string[][]};
 type LiveSnapshot = {configured:boolean; checkedAt:string|null; tables:LiveTable[]};
 
-function LiveSheet({username,teamAccess,financeAccess}:{username:string;teamAccess:boolean;financeAccess:boolean}) {
+function LiveSheet({query,title}:{query:{data?:LiveSnapshot;isError:boolean;isPending:boolean};title:string}) {
   const [selection,setSelection] = useState('');
   const [search,setSearch] = useState('');
-  const team = useQuery({
-    queryKey:['live-sheet',username,'team'], queryFn:() => api<LiveSnapshot>('/team/live-sheet'),
-    enabled:teamAccess, refetchInterval:15000, refetchOnMount:'always',
-  });
-  const finance = useQuery({
-    queryKey:['live-sheet',username,'finance'], queryFn:() => api<LiveSnapshot>('/finance/live-sheet'),
-    enabled:financeAccess, refetchInterval:15000, refetchOnMount:'always',
-  });
-  const sources = [...(teamAccess ? [team] : []), ...(financeAccess ? [finance] : [])];
-  const tables = sources.flatMap(source => source.data?.tables ?? []);
+  const tables = query.data?.tables ?? [];
   const table = tables.find(entry => entry.name === selection) ?? tables[0];
-  const source = sources.find(query => query.data?.tables.some(entry => entry.name === table?.name));
   const term = search.trim().toLowerCase();
   const rows = table?.rows.filter(row => row.some(value => value.toLowerCase().includes(term))) ?? [];
-  const checkedAt = source?.data?.checkedAt;
-  const failed = sources.some(query => query.isError);
+  const checkedAt = query.data?.checkedAt;
+  const failed = query.isError;
   return <section className="live-records" aria-labelledby="live-sheet-title">
-    <h2 id="live-sheet-title">Live Google Sheet</h2>
+    <h2 id="live-sheet-title">{title}</h2>
     {failed && <p role="status">A live sheet read failed. Available records are from the last successful check.</p>}
-    {!table && !failed && <p role="status">{sources.some(query => query.isPending) ? 'Connecting…' : 'Google Sheets connection is awaiting setup.'}</p>}
+    {!table && !failed && <p role="status">{query.isPending ? 'Connecting…' : 'Google Sheets connection is awaiting setup.'}</p>}
     {table && <>
+      <p className="muted">Make changes in Google Sheets. This view refreshes automatically.</p>
       <nav aria-label="Live sheet views" className="record-navigation">
         {tables.map(entry => <button key={entry.name} aria-pressed={entry === table}
           onClick={() => {setSelection(entry.name); setSearch('');}}>{entry.name}</button>)}
