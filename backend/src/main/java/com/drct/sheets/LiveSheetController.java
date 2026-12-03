@@ -164,6 +164,42 @@ class LiveSheetController {
     record PublicMatch(String id, String date, String opponent, String venue, String competition,
                        String result, String teamScore, String opponentScore) {}
 
+    @GetMapping("/api/v1/public/balance-summary")
+    ResponseEntity<PublicBalanceSummary> publicBalanceSummary() {
+        var snapshot = read(List.of(FINANCE.get(2))).getBody();
+        if (snapshot == null || !snapshot.configured()) {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).build();
+        }
+        var wallet = snapshot.tables().getFirst();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new PublicBalanceSummary(
+                publicBalances(wallet, "Total Outstanding"), publicBalances(wallet, "Current Wallet")));
+    }
+
+    private static List<PublicBalance> publicBalances(Table wallet, String column) {
+        int playerIndex = wallet.headers().indexOf("Player");
+        int amountIndex = wallet.headers().indexOf(column);
+        var balances = new ArrayList<PublicBalance>();
+        for (var row : wallet.rows()) {
+            try {
+                String amount = row.get(amountIndex).replaceAll("[₹,\\s]", "");
+                long paise = new java.math.BigDecimal(amount).movePointRight(2).longValueExact();
+                if (paise > 0) {
+                    String name = row.get(playerIndex).strip();
+                    if (name.isEmpty()) throw new NumberFormatException();
+                    balances.add(new PublicBalance(name, paise));
+                }
+            } catch (NumberFormatException | ArithmeticException invalid) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                        "The balance summary could not be calculated from the workbook.");
+            }
+        }
+        return balances.stream().sorted(Comparator.comparingLong(PublicBalance::value).reversed()
+                .thenComparing(PublicBalance::name, String.CASE_INSENSITIVE_ORDER)).toList();
+    }
+
+    record PublicBalanceSummary(List<PublicBalance> outstanding, List<PublicBalance> wallets) {}
+    record PublicBalance(String name, long value) {}
+
     @GetMapping("/api/v1/team/live-sheet")
     ResponseEntity<Snapshot> team() {
         return read(writesEnabled ? List.of(TEAM.get(0), TEAM.get(1), MATCH_DAY, MATCH_CONTROL) : TEAM);

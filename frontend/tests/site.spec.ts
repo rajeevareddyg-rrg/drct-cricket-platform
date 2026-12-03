@@ -7,7 +7,17 @@ test('public homepage and team sign-in work on mobile', async ({page}) => {
     results:[],squad:[{name:'Public Player',role:'Bowler',matchesPlayed:'5'}],
     lineups:[{matchId:'M1',starters:['Public Player'],impact:''}],
   }}));
+  await page.route('**/api/v1/public/balance-summary', route => route.fulfill({json:{
+    outstanding:[{name:'Public Dues Player',value:35000},{name:'Other Dues Player',value:15000}],
+    wallets:[{name:'Public Wallet Player',value:42500}],
+  }}));
   await page.goto('/');
+  await expect(page.getByRole('region',{name:'Outstanding dues'}).getByRole('row',{name:'Total ₹500.00'})).toBeVisible();
+  await page.getByRole('button',{name:'Balance Summary',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Balance Summary',exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Positive wallet balances'}).getByRole('row',{name:'Public Wallet Player ₹425.00'})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Positive wallet balances'}).getByRole('row',{name:'Total ₹425.00'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Sign in',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Squad',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Public Player'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Add player',exact:true})).toHaveCount(0);
