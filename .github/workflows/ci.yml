@@ -22,12 +22,22 @@ jobs:
         working-directory: frontend
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
+      - name: Generate temporary Compose credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_password="$(openssl rand -hex 24)"
+          admin_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$db_password"
+          echo "::add-mask::$admin_password"
+          {
+            printf 'DRCT_DB_PASSWORD=%s\n' "$db_password"
+            printf 'DRCT_ADMIN_PASSWORD=%s\n' "$admin_password"
+          } >> "$GITHUB_ENV"
       - name: Compose, API and browser smoke
         shell: bash
         run: |
           set -euo pipefail
-          export DRCT_DB_PASSWORD="$(openssl rand -hex 24)"
-          export DRCT_ADMIN_PASSWORD="$(openssl rand -hex 24)"
           docker compose up --build -d
           for attempt in {1..60}; do
             curl -fsS http://localhost:8080/actuator/health && break
@@ -36,7 +46,7 @@ jobs:
           python3 tests/smoke.py
           cd frontend
           npx playwright test
-      - if: failure()
+      - if: failure() && env.DRCT_DB_PASSWORD != ''
         run: docker compose logs
-      - if: always()
+      - if: always() && env.DRCT_DB_PASSWORD != ''
         run: docker compose down -v
