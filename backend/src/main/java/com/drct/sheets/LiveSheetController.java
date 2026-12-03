@@ -16,6 +16,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.client.HttpClientErrorException;
+import java.security.Principal;
+import java.util.UUID;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -23,6 +28,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 class LiveSheetController {
+    private static final Sheet MATCH_DAY = new Sheet("Match Day", "Match Day", "H", List.of(
+            "Request ID", "Match ID", "Player ID", "Availability", "Selection", "Updated At", "Updated By"));
+    private static final String WRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
     private static final String READ_ONLY = "https://www.googleapis.com/auth/spreadsheets.readonly";
     private static final List<Sheet> TEAM = List.of(
             new Sheet("Squad", "Squad", "S", List.of(
@@ -43,9 +51,12 @@ class LiveSheetController {
     private final String spreadsheetId;
     private final ServiceAccountCredentials credentials;
     private final boolean invalidCredentials;
+    private final boolean writesEnabled;
 
     LiveSheetController(@Value("${DRCT_GOOGLE_SHEET_ID:}") String spreadsheetId,
-            @Value("${DRCT_GOOGLE_SERVICE_ACCOUNT_JSON:}") String accountJson) {
+            @Value("${DRCT_GOOGLE_SERVICE_ACCOUNT_JSON:}") String accountJson,
+            @Value("${DRCT_SHEET_WRITES_ENABLED:false}") boolean writesEnabled) {
+        this.writesEnabled = writesEnabled;
         this.spreadsheetId = spreadsheetId.strip();
         ServiceAccountCredentials parsed = null;
         boolean invalid = false;
@@ -53,7 +64,7 @@ class LiveSheetController {
             try {
                 parsed = (ServiceAccountCredentials) ServiceAccountCredentials.fromStream(
                         new ByteArrayInputStream(accountJson.getBytes(StandardCharsets.UTF_8)))
-                        .createScoped(List.of(READ_ONLY));
+                        .createScoped(List.of(writesEnabled ? WRITE_SCOPE : READ_ONLY));
             } catch (IOException | IllegalArgumentException ex) {
                 invalid = true;
                 org.slf4j.LoggerFactory.getLogger(LiveSheetController.class)
@@ -70,13 +81,74 @@ class LiveSheetController {
 
     @GetMapping("/api/v1/team/live-sheet")
     ResponseEntity<Snapshot> team() {
-        return read(TEAM);
+        return read(writesEnabled ? List.of(TEAM.get(0), TEAM.get(1), MATCH_DAY) : TEAM);
     }
 
     @GetMapping("/api/v1/finance/live-sheet")
     ResponseEntity<Snapshot> finance() {
         return read(FINANCE);
     }
+
+    @PostMapping("/api/v1/team/live-sheet/match-day")
+    synchronized ResponseEntity<Void> saveMatchDay(@RequestBody MatchDayUpdate update, Principal actor) {
+        if (!writesEnabled || credentials == null || spreadsheetId.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Workbook writes are unavailable.");
+        }
+        if (update.requestId() == null || update.matchId() == null || update.playerId() == null
+                || update.availability() == null || update.selection() == null
+                || !List.of("Available", "Maybe", "Unavailable", "Unconfirmed").contains(update.availability())
+                || !List.of("Unselected", "Playing XI", "Impact").contains(update.selection())
+                || ("Unavailable".equals(update.availability()) && !"Unselected".equals(update.selection()))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a valid match, player, availability and selection.");
+        }
+
+        Snapshot snapshot = team().getBody();
+        if (snapshot == null) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+        var tables = snapshot.tables();
+        var request = List.of(update.requestId().toString(), update.matchId(), update.playerId(),
+                update.availability(), update.selection());
+        for (var row : tables.get(2).rows()) {
+            if (row.getFirst().equals(request.getFirst())) {
+                if (!row.subList(0, 5).equals(request)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "This request ID was already used for another update.");
+                }
+                return ResponseEntity.noContent().build();
+            }
+        }
+        if (tables.get(0).rows().stream().noneMatch(row -> row.getFirst().equals(update.playerId()))
+                || tables.get(1).rows().stream().noneMatch(row -> row.getFirst().equals(update.matchId()))) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "The match or player no longer exists in the workbook.");
+        }
+        var latestSelections = new java.util.HashMap<String, String>();
+        for (var row : tables.get(2).rows()) {
+            if (row.get(1).equals(update.matchId())) latestSelections.put(row.get(2), row.get(4));
+        }
+        latestSelections.put(update.playerId(), update.selection());
+        if (latestSelections.values().stream().filter("Playing XI"::equals).count() > 11
+                || latestSelections.values().stream().filter("Impact"::equals).count() > 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A match can have up to eleven starters and one impact player.");
+        }
+
+        var event = new ArrayList<>(request);
+        event.add(Instant.now().toString());
+        event.add(actor.getName());
+        try {
+            credentials.refreshIfExpired();
+            sheets.post().uri(builder -> builder.path("/spreadsheets/{id}/values/{range}:append")
+                            .queryParam("valueInputOption", "RAW")
+                            .queryParam("insertDataOption", "INSERT_ROWS")
+                            .build(spreadsheetId, "'Match Day'!A:G"))
+                    .headers(headers -> headers.setBearerAuth(credentials.getAccessToken().getTokenValue()))
+                    .body(Map.of("values", List.of(event))).retrieve().toBodilessEntity();
+            return ResponseEntity.noContent().build();
+        } catch (HttpClientErrorException.Forbidden denied) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The workbook connection needs edit access.");
+        } catch (IOException | RestClientException failure) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "The workbook did not confirm the update. Retry this submission.");
+        }
+    }
+
+    record MatchDayUpdate(UUID requestId, String matchId, String playerId, String availability, String selection) {}
 
     private ResponseEntity<Snapshot> read(List<Sheet> sources) {
         if (invalidCredentials) {
