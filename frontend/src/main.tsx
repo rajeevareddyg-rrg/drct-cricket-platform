@@ -174,7 +174,7 @@ function App() {
 }
 
 type LiveTable = {name:string; headers:string[]; rows:string[][]};
-type LiveSnapshot = {configured:boolean; checkedAt:string|null; tables:LiveTable[]};
+type LiveSnapshot = {configured:boolean; checkedAt:string|null; tables:LiveTable[]; availabilityMatchIds?:string[]};
 
 function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<void>}) {
   const [matchId,setMatchId] = useState('');
@@ -182,9 +182,13 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
   const [notice,setNotice] = useState('');
   const [saving,setSaving] = useState(false);
   const [request,setRequest] = useState<{signature:string;id:string}>();
-  const matches = snapshot.tables.find(table => table.name==='Matches')?.rows ?? [];
+  const fixtures = new Map(snapshot.tables.find(table => table.name==='Matches')?.rows.map(row => [row[0],row] as const));
+  const matches = (snapshot.availabilityMatchIds ?? []).flatMap(id => {
+    const fixture = fixtures.get(id);
+    return fixture ? [fixture] : [];
+  });
   const squad = snapshot.tables.find(table => table.name==='Squad')?.rows ?? [];
-  const match = matches.find(row => row[0]===matchId) ?? matches.find(row => /scheduled|upcoming/i.test(row[5])) ?? matches[0];
+  const match = matches.find(row => row[0]===matchId) ?? matches[0];
   const players = new Map(squad.map(row => [row[0],row[1]]));
   const player = players.has(playerId) ? playerId : squad[0]?.[0];
   const events = new Map<string,string[]>();
@@ -227,7 +231,7 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
     catch {setNotice('Could not copy the lineup.');}
   }
 
-  if (!match) return <section><h2>Match Day</h2><p>No matches in the workbook.</p></section>;
+  if (!match) return <section><h2>Match Day</h2><p>No upcoming matches open for availability.</p></section>;
   const playerEvent = player ? events.get(player) : undefined;
   return <section className="live-records">
     <h2>Match Day</h2>
