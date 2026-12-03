@@ -1,12 +1,14 @@
 import { useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import crest from './assets/drct-crest.webp';
+import jersey from './assets/drct-jersey.webp';
 import './style.css';
 
 type Player = { id:number; name:string; role:string };
 type Fixture = { id:number; opponent:string; venue:string; startsAt:string; format:string; status:string; result:string|null };
 type User = { username:string; roles:{authority:string}[] };
-type PortalSection = 'match-day'|'live'|'team'|'finance'|'accounts';
+type PortalSection = 'match-day'|'live'|'team'|'finance'|'accounts'|'kit';
 type Statement = { balance:{wallet:number; dues:number}; entries:{id:number; kind:string; walletDelta:number; duesDelta:number}[] };
 const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
 const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
@@ -62,6 +64,7 @@ function App() {
   if (teamAccess) sections.push({key:'team',label:demoTeam ? 'Team operations' : 'Squad & matches'});
   if (financeAccess) sections.push({key:'finance',label:demoFinance ? 'Finance operations' : 'Finance'});
   if (superAdmin) sections.push({key:'accounts',label:'Accounts'});
+  sections.push({key:'kit',label:'Team Kit'});
   const section = sections.find(item => item.key === portalSection)?.key ?? sections[0]?.key;
   const needsDemoOperations = section==='team' && demoTeam || section==='finance' && demoFinance;
   const squad = useQuery({queryKey:['squad'],queryFn:() => api<Player[]>('/public/squad'),enabled:needsDemoOperations || section==='accounts' && accountRole==='PLAYER'});
@@ -94,7 +97,7 @@ function App() {
   }
 
   return <>
-    <header><div className="wrap"><div className="brand"><span>DR</span> Deccan Raisers</div></div></header>
+    <header><div className="wrap"><div className="brand"><img className="club-crest" src={crest} alt="" width="48" height="48"/>Deccan Raisers</div></div></header>
     <main className="wrap portal">
       <div className="bar portal-heading">
         <h1>Team portal</h1>
@@ -155,6 +158,10 @@ function App() {
             setStatement(await api('/finance/players/'+Number(data.get('player'))));
           })}><h2>Player statement</h2><PlayerField players={squad.data ?? []}/><button className="primary" disabled={pending}>View statement</button></form>
         </div>}
+        {section==='kit' && <section className="live-records team-kit" aria-labelledby="team-kit-title">
+          <h2 id="team-kit-title">Team Kit</h2>
+          <img src={jersey} width="1122" height="1402" alt="Deccan Raisers orange and black cricket jersey, trousers and cap"/>
+        </section>}
         {section==='accounts' && <form onSubmit={event => void submit(event,async data => {
           const account = Object.fromEntries(data);
           await api('/users',{...account,playerId:accountRole==='PLAYER' ? Number(account.player) : null});
