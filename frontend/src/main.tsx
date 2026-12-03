@@ -49,7 +49,6 @@ function ClubHome({club,loading,failed,balances}:{club?:PublicClub;loading:boole
       <div><h1>Deccan Raisers</h1><p className="muted">Cricket team · Bengaluru</p></div>
     </div>
     {failed && <p role="status">Could not refresh club records.</p>}
-    <section><h2>Balance summary</h2><PublicBalances query={balances}/></section>
     <section><h2>Upcoming fixtures</h2>
       {club?.upcoming.length ? <div className="club-fixtures">{club.upcoming.map(match => <ClubMatch key={match.id} match={match}/>)}</div>
         : <DataState loading={loading} error={failed} empty="No upcoming fixtures listed."/>}
@@ -58,6 +57,7 @@ function ClubHome({club,loading,failed,balances}:{club?:PublicClub;loading:boole
       {club?.results.length ? <div className="club-fixtures">{club.results.slice(0,6).map(match => <ClubMatch key={match.id} match={match}/>)}</div>
         : <DataState loading={loading} error={failed} empty="No results listed."/>}
     </section>
+    <section><h2>Balance summary</h2><PublicBalances query={balances}/></section>
   </main>;
 }
 
