@@ -6,7 +6,7 @@ import './style.css';
 type Player = { id:number; name:string; role:string };
 type Fixture = { id:number; opponent:string; venue:string; startsAt:string; format:string; status:string; result:string|null };
 type User = { username:string; roles:{authority:string}[] };
-type PortalSection = 'live'|'team'|'finance'|'accounts';
+type PortalSection = 'match-day'|'live'|'team'|'finance'|'accounts';
 type Statement = { balance:{wallet:number; dues:number}; entries:{id:number; kind:string; walletDelta:number; duesDelta:number}[] };
 const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
 const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
@@ -55,7 +55,9 @@ function App() {
   });
   const demoTeam = team.data?.configured === false && !team.isError;
   const demoFinance = finance.data?.configured === false && !finance.isError;
+  const matchDayEnabled = team.data?.tables.some(table => table.name==='Match Day');
   const sections: {key:PortalSection; label:string}[] = [];
+  if (matchDayEnabled) sections.push({key:'match-day',label:'Match Day'});
   if (demoTeam || demoFinance) sections.push({key:'live',label:'Live records'});
   if (teamAccess) sections.push({key:'team',label:demoTeam ? 'Team operations' : 'Squad & matches'});
   if (financeAccess) sections.push({key:'finance',label:demoFinance ? 'Finance operations' : 'Finance'});
@@ -112,6 +114,7 @@ function App() {
         {(section==='team' && demoTeam || section==='finance' && demoFinance) && <p className="portal-context">Demo operations use sample club records.</p>}
         {roles.includes('ROLE_PLAYER') && (personal.data ? <StatementView statement={personal.data}/> : <DataState loading={personal.isLoading} error={personal.isError} empty="No statement available."/>)}
         {section==='live' && <LiveSheet key="connection" query={demoTeam ? team : finance} title="Live Google Sheet"/>}
+        {section==='match-day' && team.data && <MatchDay snapshot={team.data} refresh={async () => {await team.refetch();}}/>}
         {section==='team' && !demoTeam && <LiveSheet key="team" query={team} title="Squad & matches"/>}
         {section==='finance' && !demoFinance && <LiveSheet key="finance" query={finance} title="Finance"/>}
         {section==='team' && demoTeam && <div className="grid">
@@ -173,10 +176,92 @@ function App() {
 type LiveTable = {name:string; headers:string[]; rows:string[][]};
 type LiveSnapshot = {configured:boolean; checkedAt:string|null; tables:LiveTable[]};
 
+function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<void>}) {
+  const [matchId,setMatchId] = useState('');
+  const [playerId,setPlayerId] = useState('');
+  const [notice,setNotice] = useState('');
+  const [saving,setSaving] = useState(false);
+  const [request,setRequest] = useState<{signature:string;id:string}>();
+  const matches = snapshot.tables.find(table => table.name==='Matches')?.rows ?? [];
+  const squad = snapshot.tables.find(table => table.name==='Squad')?.rows ?? [];
+  const match = matches.find(row => row[0]===matchId) ?? matches.find(row => /scheduled|upcoming/i.test(row[5])) ?? matches[0];
+  const players = new Map(squad.map(row => [row[0],row[1]]));
+  const player = players.has(playerId) ? playerId : squad[0]?.[0];
+  const events = new Map<string,string[]>();
+  const seen = new Set<string>();
+  for (const row of snapshot.tables.find(table => table.name==='Match Day')?.rows ?? []) {
+    if (seen.has(row[0])) continue;
+    seen.add(row[0]);
+    if (row[1]===match?.[0]) events.set(row[2],row);
+  }
+  const lineup = [...events.values()].filter(row => row[4]==='Playing XI');
+  const impact = [...events.values()].find(row => row[4]==='Impact');
+  const available = [...events.values()].filter(row => row[3]==='Available').length;
+
+  async function save(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const entry = {matchId:match[0],playerId:player,availability:String(data.get('availability')),selection:String(data.get('selection'))};
+    const signature = JSON.stringify(entry);
+    const id = request?.signature===signature ? request.id : crypto.randomUUID();
+    setRequest({signature,id});
+    setNotice('');
+    setSaving(true);
+    try {
+      await api('/team/live-sheet/match-day',{...entry,requestId:id});
+      setRequest(undefined);
+      setNotice('Saved to Google Sheets.');
+      await refresh();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Save failed.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function copyLineup() {
+    const lines = ['Deccan Raisers vs '+match[2],[match[1],match[3]].filter(Boolean).join(' · '),
+      'Playing XI',...lineup.map((row,index) => (index+1)+'. '+(players.get(row[2]) ?? row[2]))];
+    if (impact) lines.push('Impact: '+(players.get(impact[2]) ?? impact[2]));
+    try {await navigator.clipboard.writeText(lines.join('\n'));setNotice('Lineup copied.');}
+    catch {setNotice('Could not copy the lineup.');}
+  }
+
+  if (!match) return <section><h2>Match Day</h2><p>No matches in the workbook.</p></section>;
+  const playerEvent = player ? events.get(player) : undefined;
+  return <section className="live-records">
+    <h2>Match Day</h2>
+    <label>Match<select value={match[0]} onChange={event => {setMatchId(event.target.value);setNotice('');}}>
+      {matches.map(row => <option key={row[0]} value={row[0]}>{row[1]} · {row[2]}</option>)}
+    </select></label>
+    <article style={{marginBlock:'1rem'}}><h3>vs {match[2]}</h3><p>{[match[1],match[3],match[4]].filter(Boolean).join(' · ')}</p>
+      <p>{[match[5],match[6]].filter(Boolean).join(' · ')}</p>
+      <p>{available} available · {lineup.length}/11 selected</p>
+      {lineup.length>0 && <ol>{lineup.map(row => <li key={row[2]}>{players.get(row[2]) ?? row[2]}</li>)}</ol>}
+      {impact && <p>Impact · {players.get(impact[2]) ?? impact[2]}</p>}
+      {lineup.length>0 && <button onClick={() => void copyLineup()}>Copy lineup</button>}
+    </article>
+    {player && <form key={match[0]+'|'+player+'|'+(playerEvent?.[0] ?? '')} onSubmit={event => void save(event)}>
+      <h3>Availability and selection</h3>
+      <label>Player<select value={player} onChange={event => {setPlayerId(event.target.value);setNotice('');}}>
+        {squad.map(row => <option key={row[0]} value={row[0]}>{row[1]}</option>)}
+      </select></label>
+      <label>Availability<select name="availability" defaultValue={playerEvent?.[3] ?? 'Unconfirmed'}>
+        <option>Unconfirmed</option><option>Available</option><option>Maybe</option><option>Unavailable</option>
+      </select></label>
+      <label>Selection<select name="selection" defaultValue={playerEvent?.[4] ?? 'Unselected'}>
+        <option>Unselected</option><option>Playing XI</option><option>Impact</option>
+      </select></label>
+      <button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Save to Google Sheets'}</button>
+    </form>}
+    {notice && <p role="status" style={{marginTop:'.75rem'}}>{notice}</p>}
+  </section>;
+}
+
 function LiveSheet({query,title}:{query:{data?:LiveSnapshot;isError:boolean;isPending:boolean};title:string}) {
   const [selection,setSelection] = useState('');
   const [search,setSearch] = useState('');
-  const tables = query.data?.tables ?? [];
+  const tables = query.data?.tables.filter(table => table.name!=='Match Day') ?? [];
   const table = tables.find(entry => entry.name === selection) ?? tables[0];
   const term = search.trim().toLowerCase();
   const rows = table?.rows.filter(row => row.some(value => value.toLowerCase().includes(term))) ?? [];
