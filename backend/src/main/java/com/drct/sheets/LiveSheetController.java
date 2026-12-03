@@ -63,6 +63,17 @@ class LiveSheetController {
                     "Match ID", "Match Date", "Opponent", "Account Stage", "Match Cost", "Player Charges",
                     "Fees Covered", "Outstanding", "Team Funding Gap", "Cost Verified", "Receipt Issues")));
 
+    private static final Sheet PLAYER_LINKS = new Sheet("Portal Accounts", "Portal Accounts", "B",
+            List.of("Username", "Player ID"));
+    private static final List<Sheet> PERSONAL_FINANCE = List.of(FINANCE.get(2),
+            new Sheet("💰 MATCH FEE TRACKER", "Match fees", "L", List.of(
+                    "Player ID", "Match ID", "Date", "Tournament", "Match Charge", "Direct Paid",
+                    "Total Paid", "Still Owed", "How Payment Was Covered")),
+            new Sheet("Wallet Entry", "Wallet history", "P", List.of(
+                    "Player ID", "Transaction ID", "Transaction Date", "Transaction Type", "Amount", "Match ID")),
+            new Sheet("Payment Entry", "Direct payments", "L", List.of(
+                    "Player ID", "Payment ID", "Receipt Date", "Match ID", "Amount", "Verification Status")));
+
     private final RestClient sheets;
     private final String spreadsheetId;
     private final ServiceAccountCredentials credentials;
@@ -104,6 +115,82 @@ class LiveSheetController {
     ResponseEntity<Snapshot> finance() {
         return read(FINANCE);
     }
+
+    @GetMapping("/api/v1/me/live-player")
+    ResponseEntity<PlayerPortal> myPortal(Principal actor) {
+        Snapshot data = read(List.of(PLAYER_LINKS, TEAM.get(0), TEAM.get(1), MATCH_DAY)).getBody();
+        if (!data.configured()) return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new PlayerPortal(false, false, List.of(), List.of()));
+        String playerId = linkedPlayer(data.tables().getFirst(), actor.getName());
+        if (playerId == null) return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new PlayerPortal(true, false, List.of(), List.of()));
+        requireSquadPlayer(data.tables().get(1), playerId);
+
+        var matchRows = data.tables().get(2).rows();
+        var myEvents = new java.util.HashMap<String, List<String>>();
+        for (var row : data.tables().get(3).rows()) {
+            if (playerId.equals(row.get(2))) myEvents.put(row.get(1), row);
+        }
+        var fixtures = new ArrayList<PlayerFixture>();
+        for (String matchId : data.availabilityMatchIds()) {
+            var row = matchRows.stream().filter(match -> match.getFirst().equals(matchId)).findFirst().orElseThrow();
+            var event = myEvents.get(matchId);
+            fixtures.add(new PlayerFixture(matchId, row.get(1), row.get(2), row.get(3), row.get(4),
+                    event == null ? "Unconfirmed" : event.get(3), event == null ? "Unselected" : event.get(4)));
+        }
+        var finance = read(PERSONAL_FINANCE).getBody().tables().stream()
+                .map(table -> new Table(table.name(), table.headers().subList(1, table.headers().size()),
+                        table.rows().stream().filter(row -> playerId.equals(row.getFirst()))
+                                .map(row -> row.subList(1, row.size())).toList()))
+                .toList();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new PlayerPortal(true, true, fixtures, finance));
+    }
+
+    @PostMapping("/api/v1/me/live-player/availability")
+    synchronized ResponseEntity<Void> saveMyAvailability(@RequestBody PlayerAvailability update, Principal actor) {
+        if (update.requestId() == null || update.matchId() == null || update.availability() == null
+                || !List.of("Available", "Maybe", "Unavailable").contains(update.availability())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose Available, Maybe or Unavailable.");
+        }
+        Snapshot data = read(List.of(PLAYER_LINKS, TEAM.get(0), MATCH_DAY)).getBody();
+        if (!data.configured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        String playerId = linkedPlayer(data.tables().getFirst(), actor.getName());
+        if (playerId == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your account is not linked to a player.");
+        requireSquadPlayer(data.tables().get(1), playerId);
+        String selection = "Unselected";
+        for (var row : data.tables().get(2).rows()) {
+            if (row.getFirst().equals(update.requestId().toString())
+                    && row.get(1).equals(update.matchId()) && row.get(2).equals(playerId)
+                    && row.get(3).equals(update.availability()) && row.get(6).equals(actor.getName())) {
+                return ResponseEntity.noContent().build();
+            }
+            if (row.get(1).equals(update.matchId()) && row.get(2).equals(playerId)) selection = row.get(4);
+        }
+        if ("Unavailable".equals(update.availability())) selection = "Unselected";
+        return saveMatchDay(new MatchDayUpdate(update.requestId(), update.matchId(), playerId, update.availability(), selection), actor);
+    }
+
+    static String linkedPlayer(Table links, String username) {
+        var matches = links.rows().stream().filter(row -> username.equals(row.getFirst())).toList();
+        if (matches.isEmpty()) return null;
+        String id = matches.getFirst().get(1);
+        if (matches.size() != 1 || id.isBlank() || links.rows().stream().filter(row -> id.equals(row.get(1))).count() != 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Ask a club administrator to correct the player account link.");
+        }
+        return id;
+    }
+
+    private void requireSquadPlayer(Table squad, String playerId) {
+        if (squad.rows().stream().filter(row -> playerId.equals(row.getFirst())).count() != 1) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Ask a club administrator to check the linked Squad player ID.");
+        }
+    }
+
+    record PlayerAvailability(UUID requestId, String matchId, String availability) {}
+    record PlayerFixture(String id, String date, String opponent, String venue, String competition,
+                         String availability, String selection) {}
+    record PlayerPortal(boolean configured, boolean linked, List<PlayerFixture> fixtures, List<Table> wallet) {}
 
     @PostMapping("/api/v1/team/live-sheet/match-day")
     synchronized ResponseEntity<Void> saveMatchDay(@RequestBody MatchDayUpdate update, Principal actor) {

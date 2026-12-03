@@ -60,6 +60,7 @@ class WebSecurity {
                 .requestMatchers("/api/v1/users/**").hasRole("SUPER_ADMIN")
                 .requestMatchers("/api/v1/finance/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "FINANCE_MANAGER")
                 .requestMatchers("/api/v1/team/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "CAPTAIN")
+                .requestMatchers("/api/v1/me/live-player", "/api/v1/me/live-player/**").hasRole("PLAYER")
                 .requestMatchers("/api/v1/me/**", "/api/v1/session").authenticated()
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").hasRole("SUPER_ADMIN")
                 .anyRequest().denyAll())
