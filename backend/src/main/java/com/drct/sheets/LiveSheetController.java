@@ -106,6 +106,54 @@ class LiveSheetController {
         sheets = RestClient.builder().baseUrl("https://sheets.googleapis.com/v4").requestFactory(requests).build();
     }
 
+    @GetMapping("/api/v1/public/club")
+    ResponseEntity<PublicClub> publicClub() {
+        var snapshot = read(List.of(TEAM.get(1), FINANCE.get(2))).getBody();
+        if (snapshot == null || !snapshot.configured()) return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore()).body(new PublicClub(List.of(), List.of(), null, null));
+        var matches = snapshot.tables().getFirst().rows();
+        var byId = new java.util.HashMap<String, List<String>>();
+        matches.forEach(row -> byId.put(row.getFirst(), row));
+        var upcoming = snapshot.availabilityMatchIds().stream().map(byId::get)
+                .map(LiveSheetController::publicMatch).toList();
+        var results = matches.stream().filter(row -> "Completed".equalsIgnoreCase(row.get(5).strip()))
+                .filter(row -> parseMatchDate(row.get(1)) != null)
+                .sorted(Comparator.comparing((List<String> row) -> parseMatchDate(row.get(1))).reversed())
+                .limit(6).map(LiveSheetController::publicMatch).toList();
+        var wallet = snapshot.tables().get(1);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new PublicClub(upcoming, results,
+                publicTotal(wallet, "Current Wallet"), publicTotal(wallet, "Total Outstanding")));
+    }
+
+    private static LocalDate parseMatchDate(String value) {
+        try { return LocalDate.parse(value.strip(), MATCH_DATE); }
+        catch (DateTimeParseException invalidDate) { return null; }
+    }
+
+    private static PublicMatch publicMatch(List<String> row) {
+        return new PublicMatch(row.getFirst(), row.get(1), row.get(2), row.get(3), row.get(4),
+                row.get(6), row.get(7), row.get(8));
+    }
+
+    private static java.math.BigDecimal publicTotal(Table table, String column) {
+        int index = table.headers().indexOf(column);
+        if (index < 0 || table.rows().isEmpty()) return null;
+        var total = java.math.BigDecimal.ZERO;
+        for (var row : table.rows()) {
+            try {
+                total = total.add(new java.math.BigDecimal(row.get(index).replaceAll("[₹,\\s]", "")));
+            } catch (NumberFormatException invalidAmount) {
+                return null;
+            }
+        }
+        return total;
+    }
+
+    record PublicClub(List<PublicMatch> upcoming, List<PublicMatch> results,
+                      java.math.BigDecimal walletBalance, java.math.BigDecimal outstanding) {}
+    record PublicMatch(String id, String date, String opponent, String venue, String competition,
+                       String result, String teamScore, String opponentScore) {}
+
     @GetMapping("/api/v1/team/live-sheet")
     ResponseEntity<Snapshot> team() {
         return read(writesEnabled ? List.of(TEAM.get(0), TEAM.get(1), MATCH_DAY) : TEAM);

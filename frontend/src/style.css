@@ -36,3 +36,27 @@
 
 .club-crest {width:3rem;height:3rem;display:block;object-fit:contain;border-radius:.4rem}
 .team-kit img {display:block;width:min(100%,38rem);height:auto;border-radius:.5rem}
+
+.club-home {display:grid;gap:1.75rem}
+.club-intro {padding:clamp(1.2rem,4vw,3rem);border:1px solid var(--line);border-radius:1rem;background:linear-gradient(115deg,#302018,#1c1815 70%)}
+.club-intro h1 {line-height:1.08;margin-bottom:.35rem}
+.club-intro p,.club-balance p,.club-match p {margin-bottom:.4rem}
+.club-balance,.finance-detail-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+.club-balance strong {font-size:clamp(1.3rem,3vw,2rem);font-variant-numeric:tabular-nums}
+.club-fixtures {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16.5rem),1fr));gap:.85rem}
+.club-match {padding:1rem;border-radius:.75rem}
+.match-meta {font-size:.8rem;color:#e6b9a0}
+.match-score {display:grid;grid-template-columns:1fr 1fr;gap:.55rem;margin:.8rem 0}
+.match-score div {background:#161210;border-radius:.45rem;padding:.55rem}
+.match-score dt {font-size:.75rem;color:#c8bcb1}
+.match-score dd {margin:0;font-variant-numeric:tabular-nums;font-weight:700}
+.match-result {display:inline-block;color:#ffc4a0;margin-top:.3rem}
+.finance-detail-grid {margin-block:1rem}
+.player-balances table {min-width:0}
+.player-balances th:last-child,.player-balances td:last-child {text-align:right;white-space:nowrap}
+@media (max-width:560px) {
+  .finance-detail-grid {grid-template-columns:1fr}
+  .club-balance {gap:.55rem}
+  .club-balance article {padding:.75rem}
+  .club-balance p {font-size:.8rem}
+}
