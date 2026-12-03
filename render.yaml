@@ -9,9 +9,7 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     healthCheckPath: /actuator/health
-    dockerCommand: >-
-      /bin/sh -c 'export DRCT_DB_URL="jdbc:postgresql://${DRCT_RENDER_DATABASE_URL#*@}";
-      exec java -jar /app/app.jar'
+    dockerCommand: /app/start-render
     envVars:
       - key: DRCT_RENDER_DATABASE_URL
         fromDatabase:
