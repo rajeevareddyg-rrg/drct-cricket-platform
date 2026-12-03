@@ -1,0 +1,10 @@
+target/
+node_modules/
+dist/
+.env
+*.log
+
+backend/src/main/resources/static/
+test-results/
+playwright-report/
+__pycache__/
