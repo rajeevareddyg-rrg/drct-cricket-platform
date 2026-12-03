@@ -8,7 +8,7 @@ import './style.css';
 type Player = { id:number; name:string; role:string };
 type Fixture = { id:number; opponent:string; venue:string; startsAt:string; format:string; status:string; result:string|null };
 type User = { username:string; roles:{authority:string}[] };
-type PortalSection = 'match-day'|'live'|'team'|'finance'|'accounts'|'kit';
+type PortalSection = 'match-day'|'live'|'team'|'finance'|'accounts'|'kit'|'my-matches'|'my-wallet';
 type Statement = { balance:{wallet:number; dues:number}; entries:{id:number; kind:string; walletDelta:number; duesDelta:number}[] };
 const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
 const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
@@ -47,6 +47,11 @@ function App() {
   const superAdmin = roles.includes('ROLE_SUPER_ADMIN');
   const teamAccess = roles.some(role => ['ROLE_SUPER_ADMIN','ROLE_ADMIN','ROLE_CAPTAIN'].includes(role));
   const financeAccess = roles.some(role => ['ROLE_SUPER_ADMIN','ROLE_ADMIN','ROLE_FINANCE_MANAGER'].includes(role));
+  const isPlayer = roles.includes('ROLE_PLAYER');
+  const myPortal = useQuery({
+    queryKey:['my-portal',session.data?.username], queryFn:() => api<PlayerPortal>('/me/live-player'),
+    enabled:isPlayer, refetchInterval:15000,
+  });
   const team = useQuery({
     queryKey:['live-sheet',session.data?.username,'team'], queryFn:() => api<LiveSnapshot>('/team/live-sheet'),
     enabled:teamAccess, refetchInterval:15000, refetchOnMount:'always',
@@ -59,6 +64,7 @@ function App() {
   const demoFinance = finance.data?.configured === false && !finance.isError;
   const matchDayEnabled = team.data?.tables.some(table => table.name==='Match Day');
   const sections: {key:PortalSection; label:string}[] = [];
+  if (isPlayer) sections.push({key:'my-matches',label:'My Matches'},{key:'my-wallet',label:'My Wallet'});
   if (matchDayEnabled) sections.push({key:'match-day',label:'Match Day'});
   if (demoTeam || demoFinance) sections.push({key:'live',label:'Live records'});
   if (teamAccess) sections.push({key:'team',label:demoTeam ? 'Team operations' : 'Squad & matches'});
@@ -69,7 +75,7 @@ function App() {
   const needsDemoOperations = section==='team' && demoTeam || section==='finance' && demoFinance;
   const squad = useQuery({queryKey:['squad'],queryFn:() => api<Player[]>('/public/squad'),enabled:needsDemoOperations || section==='accounts' && accountRole==='PLAYER'});
   const fixtures = useQuery({queryKey:['fixtures'],queryFn:() => api<Fixture[]>('/public/fixtures'),enabled:needsDemoOperations});
-  const personal = useQuery({queryKey:['personal',session.data?.username],queryFn:() => api<Statement>('/me/statement'),enabled:roles.includes('ROLE_PLAYER')});
+  const personal = useQuery({queryKey:['personal',session.data?.username],queryFn:() => api<Statement>('/me/statement'),enabled:isPlayer && section==='my-wallet' && myPortal.data?.configured===false});
   const [statement,setStatement] = useState<Statement>();
   const [paymentRequest,setPaymentRequest] = useState<{signature:string; id:string}>();
   const [pending,setPending] = useState(false);
@@ -89,6 +95,7 @@ function App() {
     await api('/session/logout',new URLSearchParams());
     setNotice('');
     client.removeQueries({queryKey:['personal']});
+    client.removeQueries({queryKey:['my-portal']});
     client.removeQueries({queryKey:['live-sheet']});
     client.setQueryData(['session'],null);
     setStatement(undefined);
@@ -115,7 +122,9 @@ function App() {
             onClick={() => {setPortalSection(item.key);setNotice('');}}>{item.label}</button>)}
         </nav>}
         {(section==='team' && demoTeam || section==='finance' && demoFinance) && <p className="portal-context">Demo operations use sample club records.</p>}
-        {roles.includes('ROLE_PLAYER') && (personal.data ? <StatementView statement={personal.data}/> : <DataState loading={personal.isLoading} error={personal.isError} empty="No statement available."/>)}
+        {(section==='my-matches' || section==='my-wallet') && <PlayerView
+          mode={section} portal={myPortal.data} failed={myPortal.isError} loading={myPortal.isPending}
+          demoStatement={personal.data} refresh={async () => {await myPortal.refetch();}}/>}
         {section==='live' && <LiveSheet key="connection" query={demoTeam ? team : finance} title="Live Google Sheet"/>}
         {section==='match-day' && team.data && <MatchDay snapshot={team.data} refresh={async () => {await team.refetch();}}/>}
         {section==='team' && !demoTeam && <LiveSheet key="team" query={team} title="Squad & matches"/>}
@@ -182,6 +191,69 @@ function App() {
 
 type LiveTable = {name:string; headers:string[]; rows:string[][]};
 type LiveSnapshot = {configured:boolean; checkedAt:string|null; tables:LiveTable[]; availabilityMatchIds?:string[]};
+
+type PlayerFixture = {id:string;date:string;opponent:string;venue:string;competition:string;availability:string;selection:string};
+type PlayerPortal = {configured:boolean;linked:boolean;fixtures:PlayerFixture[];wallet:LiveTable[]};
+
+function PlayerView({mode,portal,failed,loading,demoStatement,refresh}:{
+  mode:'my-matches'|'my-wallet';portal?:PlayerPortal;failed:boolean;loading:boolean;
+  demoStatement?:Statement;refresh:()=>Promise<void>;
+}) {
+  const matches = mode==='my-matches';
+  return <section className="live-records">
+    <h2>{matches ? 'My Matches' : 'My Wallet'}</h2>
+    {failed && <p role="status">The workbook could not be refreshed.</p>}
+    {loading && <p>Loading your records…</p>}
+    {portal && !portal.configured && (matches ? <p>The live workbook is awaiting setup.</p>
+      : demoStatement ? <StatementView statement={demoStatement}/> : <p>No wallet statement available.</p>)}
+    {portal?.configured && !portal.linked && <p>Ask a club administrator to link your username to your Squad player ID.</p>}
+    {portal?.linked && (matches ? (portal.fixtures.length ? <div className="grid">
+      {portal.fixtures.map(fixture => <PlayerMatch key={fixture.id} fixture={fixture} refresh={refresh}/>)}
+    </div> : <p>No upcoming matches open for availability.</p>) : portal.wallet.map(table => (
+      <section key={table.name} className="portal-statement">
+        <h3>{table.name}</h3>
+        {table.rows.length===0 ? <p className="muted">No records.</p> : <div className="record-table" role="region" aria-label={table.name} tabIndex={0}>
+          <table><thead><tr>{table.headers.map(header => <th scope="col" key={header}>{header}</th>)}</tr></thead>
+            <tbody>{table.rows.map((row,index) => <tr key={index}>{row.map((value,column) => <td key={table.headers[column]}>{value || '—'}</td>)}</tr>)}</tbody>
+          </table>
+        </div>}
+      </section>
+    )))}
+  </section>;
+}
+
+function PlayerMatch({fixture,refresh}:{fixture:PlayerFixture;refresh:()=>Promise<void>}) {
+  const [notice,setNotice] = useState('');
+  const [saving,setSaving] = useState(false);
+  const [request,setRequest] = useState<{availability:string;id:string}>();
+  async function vote(availability:string) {
+    const id = request?.availability===availability ? request.id : crypto.randomUUID();
+    setRequest({availability,id});
+    setSaving(true);
+    setNotice('');
+    try {
+      await api('/me/live-player/availability',{matchId:fixture.id,availability,requestId:id});
+      await refresh();
+      setRequest(undefined);
+      setNotice('Availability saved.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not save availability.');
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <article>
+    <h3>vs {fixture.opponent}</h3>
+    <p>{[fixture.date,fixture.venue,fixture.competition].filter(Boolean).join(' · ')}</p>
+    <p>Your response: {fixture.availability} · Selection: {fixture.selection}</p>
+    {fixture.selection!=='Unselected' && <p>Choosing Unavailable withdraws your selection.</p>}
+    <div className="record-navigation" role="group" aria-label="Your availability">
+      {['Available','Maybe','Unavailable'].map(choice => <button key={choice} type="button" disabled={saving}
+        aria-pressed={fixture.availability===choice} onClick={() => void vote(choice)}>{choice}</button>)}
+    </div>
+    {notice && <p role="status">{notice}</p>}
+  </article>;
+}
 
 function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<void>}) {
   const [matchId,setMatchId] = useState('');
