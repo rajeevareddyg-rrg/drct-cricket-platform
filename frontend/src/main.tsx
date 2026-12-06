@@ -43,6 +43,57 @@ type PublicBalance = {name:string;value:number};
 type PublicBalanceSummary = {outstanding:PublicBalance[];wallets:PublicBalance[]};
 type BalanceQuery = {data?:PublicBalanceSummary|null;isPending:boolean;isError:boolean};
 
+type Leader = { player:string; total:number };
+type ClubHighlights = {
+  tournaments:{name:string;position:string;played:string;won:string;lost:string;points:string}[];
+  batting:Leader[]; bowling:Leader[]; matchesWithStats:number; completedMatches:number;
+};
+
+function HomeHighlights() {
+  const highlights = useQuery({
+    queryKey:['public-highlights'],
+    queryFn:() => api<ClubHighlights>('/public/highlights'),
+    refetchInterval:60000,
+  });
+  const data = highlights.data;
+  if (!data) return <section><h2>Tournaments &amp; team leaders</h2>
+    <DataState loading={highlights.isPending} error={highlights.isError} empty="No highlights recorded."/>
+  </section>;
+  return <>
+    <section aria-labelledby="tournament-heading">
+      <h2 id="tournament-heading">Active tournaments ({data.tournaments.length})</h2>
+      {data.tournaments.length ? <div className="record-table" role="region" aria-label="Tournament standings" tabIndex={0}>
+        <table><thead><tr>{['Tournament','Position / status','Played','Won','Lost','Points']
+          .map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+          <tbody>{data.tournaments.map(tournament => <tr key={tournament.name}>
+            <th scope="row">{tournament.name}</th>
+            <td>{!tournament.position || tournament.position.toLowerCase()==='ongoing'
+              ? 'Rank unavailable' : tournament.position}</td>
+            <td>{tournament.played || '—'}</td><td>{tournament.won || '—'}</td>
+            <td>{tournament.lost || '—'}</td><td>{tournament.points || '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <p className="muted">No active tournaments recorded.</p>}
+    </section>
+    <section aria-labelledby="leader-heading">
+      <h2 id="leader-heading">Top 5 team performers</h2>
+      <p className="muted">Based on recorded stats from {data.matchesWithStats} of {data.completedMatches} completed matches.</p>
+      <div className="club-fixtures">
+        <Leaderboard title="Most runs" leaders={data.batting}/>
+        <Leaderboard title="Most wickets" leaders={data.bowling}/>
+      </div>
+    </section>
+  </>;
+}
+
+function Leaderboard({title,leaders}:{title:string;leaders:Leader[]}) {
+  return <article className="club-match"><h3>{title}</h3>
+    {leaders.length ? <ol className="leader-list">{leaders.map((leader,index) => <li key={leader.player+'-'+index}>
+      <span>{leader.player}</span><strong>{leader.total.toLocaleString('en-IN')}</strong>
+    </li>)}</ol> : <p className="muted">No recorded performances.</p>}
+  </article>;
+}
+
 function ClubHome({club,loading,failed,balances}:{club?:PublicClub;loading:boolean;failed:boolean;balances:BalanceQuery}) {
   return <main className="wrap portal club-home">
     <div className="club-intro">
@@ -57,6 +108,7 @@ function ClubHome({club,loading,failed,balances}:{club?:PublicClub;loading:boole
       {club?.results.length ? <div className="club-fixtures">{club.results.slice(0,6).map(match => <ClubMatch key={match.id} match={match}/>)}</div>
         : <DataState loading={loading} error={failed} empty="No results listed."/>}
     </section>
+    <HomeHighlights/>
     <section><h2>Balance summary</h2><PublicBalances query={balances}/></section>
   </main>;
 }
