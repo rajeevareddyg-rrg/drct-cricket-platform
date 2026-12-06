@@ -71,7 +71,40 @@ function ClubMatch({match}:{match:PublicMatch}) {
       <div><dt>{match.opponent}</dt><dd>{match.opponentScore || '—'}</dd></div>
     </dl>}
     {match.result && <strong className="match-result">{match.result}</strong>}
+    {match.result && <MatchPerformances matchId={match.id}/>} 
   </article>;
+}
+
+type PublicPerformance = {
+  player:string; runs:string; balls:string; overs:string; conceded:string; wickets:string;
+  catches:string; stumpings:string; runOuts:string; playerOfMatch:string;
+};
+
+function MatchPerformances({matchId}:{matchId:string}) {
+  const [expanded,setExpanded] = useState(false);
+  const stats = useQuery({
+    queryKey:['public-performance',matchId],
+    queryFn:() => api<PublicPerformance[]>('/public/matches/'+encodeURIComponent(matchId)+'/performances'),
+    enabled:expanded,
+  });
+  const rows = stats.data ?? [];
+  return <details onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary>Player performances</summary>
+    {rows.length ? <>
+      {rows[0].playerOfMatch && <p>Player of the Match · {rows[0].playerOfMatch}</p>}
+      <div className="record-table" role="region" aria-label="Player performance statistics" tabIndex={0}>
+        <table><thead><tr>{['Player','Batting (balls)','Bowling (overs)','Catches','Stumpings','Run-outs']
+          .map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+          <tbody>{rows.map((row,index) => <tr key={row.player+'-'+index}>
+            <th scope="row">{row.player}</th>
+            <td>{row.runs ? row.runs+' ('+row.balls+')' : '—'}</td>
+            <td>{row.overs ? row.wickets+'/'+row.conceded+' ('+row.overs+')' : '—'}</td>
+            <td>{row.catches || '—'}</td><td>{row.stumpings || '—'}</td><td>{row.runOuts || '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </> : expanded && <DataState loading={stats.isPending} error={stats.isError} empty="No player statistics recorded."/>}
+  </details>;
 }
 
 function TeamKit() {

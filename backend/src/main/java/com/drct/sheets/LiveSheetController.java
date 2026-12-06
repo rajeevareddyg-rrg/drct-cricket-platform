@@ -164,6 +164,25 @@ class LiveSheetController {
     record PublicMatch(String id, String date, String opponent, String venue, String competition,
                        String result, String teamScore, String opponentScore) {}
 
+    @GetMapping("/api/v1/public/matches/{matchId}/performances")
+    ResponseEntity<List<PublicPerformance>> publicPerformances(
+            @org.springframework.web.bind.annotation.PathVariable String matchId) {
+        var source = new Sheet("PLAYER PERFORMANCE", "Player performance", "Z", List.of(
+                "Match ID", "Player", "Runs", "Balls", "Overs", "Runs Conceded", "Wickets",
+                "Catches", "Stumpings", "Run-outs", "Player of Match"));
+        var snapshot = read(List.of(source)).getBody();
+        List<PublicPerformance> rows = snapshot == null || !snapshot.configured() ? List.of()
+                : snapshot.tables().getFirst().rows().stream()
+                        .filter(row -> matchId.equals(row.getFirst()) && !row.get(1).isBlank())
+                        .map(row -> new PublicPerformance(row.get(1), row.get(2), row.get(3),
+                                row.get(4), row.get(5), row.get(6), row.get(7), row.get(8), row.get(9), row.get(10)))
+                        .toList();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(rows);
+    }
+
+    record PublicPerformance(String player, String runs, String balls, String overs, String conceded,
+                             String wickets, String catches, String stumpings, String runOuts, String playerOfMatch) {}
+
     @GetMapping("/api/v1/public/balance-summary")
     ResponseEntity<PublicBalanceSummary> publicBalanceSummary() {
         var snapshot = read(List.of(FINANCE.get(2))).getBody();
