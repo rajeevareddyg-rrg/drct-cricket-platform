@@ -45,6 +45,9 @@
 .club-balance strong {font-size:clamp(1.3rem,3vw,2rem);font-variant-numeric:tabular-nums}
 .club-fixtures {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16.5rem),1fr));gap:.85rem}
 .club-match {padding:1rem;border-radius:.75rem}
+.leader-list {padding-inline-start:1.5rem;margin-bottom:0}
+.leader-list li {padding:.35rem 0 .35rem .25rem}
+.leader-list li strong {float:inline-end;margin-inline-start:.5rem;font-variant-numeric:tabular-nums}
 .match-meta {font-size:.8rem;color:#e6b9a0}
 .match-score {display:grid;grid-template-columns:1fr 1fr;gap:.55rem;margin:.8rem 0}
 .match-score div {background:#161210;border-radius:.45rem;padding:.55rem}

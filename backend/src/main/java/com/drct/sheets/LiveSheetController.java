@@ -164,6 +164,21 @@ class LiveSheetController {
     record PublicMatch(String id, String date, String opponent, String venue, String competition,
                        String result, String teamScore, String opponentScore) {}
 
+    private static final Sheet TOURNAMENTS = new Sheet("🏆 TOURNAMENTS", "Tournaments", "R", List.of(
+            "Tournament ID", "Tournament Name", "Status", "Result / Position", "Played", "Won", "Lost", "Points"));
+    private static final Sheet LEADER_STATS = new Sheet("PLAYER PERFORMANCE", "Leaderboard", "Z", List.of(
+            "Match ID", "Player ID", "Player", "Runs", "Wickets"));
+
+    @GetMapping("/api/v1/public/highlights")
+    ResponseEntity<ClubHighlights> publicHighlights() {
+        var snapshot = read(List.of(TOURNAMENTS, LEADER_STATS, TEAM.get(1))).getBody();
+        var highlights = snapshot == null || !snapshot.configured()
+                ? new ClubHighlights(List.of(), List.of(), List.of(), 0, 0)
+                : ClubHighlights.from(snapshot.tables().get(0).rows(), snapshot.tables().get(1).rows(),
+                        snapshot.tables().get(2).rows());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(highlights);
+    }
+
     @GetMapping("/api/v1/public/matches/{matchId}/performances")
     ResponseEntity<List<PublicPerformance>> publicPerformances(
             @org.springframework.web.bind.annotation.PathVariable String matchId) {
