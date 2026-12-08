@@ -94,13 +94,17 @@ function Leaderboard({title,leaders}:{title:string;leaders:Leader[]}) {
   </article>;
 }
 
-function ClubHome({club,loading,failed,balances}:{club?:PublicClub;loading:boolean;failed:boolean;balances:BalanceQuery}) {
+type PublicCricketData = {club?:PublicClub;loading:boolean;failed:boolean;openAvailability:()=>void};
+
+function ClubHome({club,loading,failed,balances,openAvailability}:PublicCricketData & {balances:BalanceQuery}) {
   return <main className="wrap portal club-home">
     <div className="club-intro">
       <div><h1>Deccan Raisers</h1><p className="muted">Cricket team · Bengaluru</p></div>
     </div>
     {failed && <p role="status">Could not refresh club records.</p>}
-    <section><h2>Upcoming fixtures</h2>
+    <section><div className="availability-heading"><h2>Upcoming fixtures</h2>
+      {!!club?.upcoming.length && <button onClick={openAvailability}>Mark availability</button>}
+    </div>
       {club?.upcoming.length ? <div className="club-fixtures">{club.upcoming.map(match => <ClubMatch key={match.id} match={match}/>)}</div>
         : <DataState loading={loading} error={failed} empty="No upcoming fixtures listed."/>}
     </section>
@@ -166,7 +170,7 @@ function TeamKit() {
   </section>;
 }
 
-function PublicCricket({page,club,loading,failed}:{page:Exclude<CricketPage,'home'|'balances'>;club?:PublicClub;loading:boolean;failed:boolean}) {
+function PublicCricket({page,club,loading,failed,openAvailability}:PublicCricketData & {page:Exclude<CricketPage,'home'|'balances'>}) {
   const [search,setSearch] = useState('');
   const players = (club?.squad ?? []).filter(player => [player.name,player.role]
     .some(value => value.toLowerCase().includes(search.trim().toLowerCase())))
@@ -184,7 +188,9 @@ function PublicCricket({page,club,loading,failed}:{page:Exclude<CricketPage,'hom
   </main>;
   return <main className="wrap portal club-home">
     <h1>Fixtures &amp; Results</h1>
-    <section><h2>Upcoming fixtures</h2>
+    <section><div className="availability-heading"><h2>Upcoming fixtures</h2>
+      {!!club?.upcoming.length && <button onClick={openAvailability}>Mark availability</button>}
+    </div>
       {club?.upcoming.length ? <div className="club-fixtures">{club.upcoming.map(match => {
         const lineup = club.lineups?.find(item => item.matchId===match.id);
         return <div key={match.id}><ClubMatch match={match}/>
@@ -239,14 +245,15 @@ function App() {
   const demoFinance = finance.data?.configured === false && !finance.isError;
   const matchDayEnabled = team.data?.tables.some(table => table.name==='Match Day');
   const sections: {key:PortalSection; label:string}[] = [];
-  if (isPlayer) sections.push({key:'my-matches',label:'My Matches'},{key:'my-wallet',label:'My Wallet'});
+  if (isPlayer) sections.push({key:'my-matches',label:'Availability'},{key:'my-wallet',label:'My Wallet'});
   if (demoTeam || demoFinance) sections.push({key:'live',label:'Live records'});
   if (teamAccess) sections.push({key:'team',label:'Cricket'});
   if (financeAccess) sections.push({key:'finance',label:demoFinance ? 'Finance operations' : 'Finance'});
   if (superAdmin) sections.push({key:'accounts',label:'Accounts'});
   sections.push({key:'kit',label:'Team Kit'});
   const cricketSubsection = teamAccess && (portalSection==='fixtures' || portalSection==='match-day' && matchDayEnabled);
-  const section = cricketSubsection ? portalSection : sections.find(item => item.key === portalSection)?.key ?? sections[0]?.key;
+  const availabilitySection = portalSection==='my-matches' && !isPlayer && matchDayEnabled;
+  const section = availabilitySection ? 'match-day' : cricketSubsection ? portalSection : sections.find(item => item.key === portalSection)?.key ?? sections[0]?.key;
   const cricketOpen = section==='team' || section==='fixtures' || section==='match-day';
   const needsDemoOperations = section==='team' && demoTeam || section==='finance' && demoFinance;
   const squad = useQuery({queryKey:['squad'],queryFn:() => api<Player[]>('/public/squad'),enabled:needsDemoOperations || section==='accounts' && accountRole==='PLAYER'});
@@ -256,6 +263,12 @@ function App() {
   const [paymentRequest,setPaymentRequest] = useState<{signature:string; id:string}>();
   const [pending,setPending] = useState(false);
   const schedule = (fixtures.data ?? []).filter(match => match.status === 'SCHEDULED').reverse();
+
+  function openAvailability() {
+    setPortalSection('my-matches');
+    setShowHome(false);
+    setNotice('');
+  }
 
   async function submit(event:FormEvent<HTMLFormElement>, action:(data:FormData)=>Promise<void|false>) {
     event.preventDefault();
@@ -295,12 +308,12 @@ function App() {
     </nav>}
     </header>
     {showHome ? (cricketPage==='home' ?
-      <ClubHome club={publicClub.data} loading={publicClub.isPending} failed={publicClub.isError} balances={publicBalances}/> :
+      <ClubHome club={publicClub.data} loading={publicClub.isPending} failed={publicClub.isError} balances={publicBalances} openAvailability={openAvailability}/> :
       cricketPage==='balances' ? <main className="wrap portal club-home">
         <h1>Balance Summary</h1><PublicBalances query={publicBalances}/>
       </main> :
       <PublicCricket key={cricketPage} page={cricketPage} club={publicClub.data}
-        loading={publicClub.isPending} failed={publicClub.isError}/>) : <main className="wrap portal">
+        loading={publicClub.isPending} failed={publicClub.isError} openAvailability={openAvailability}/>) : <main className="wrap portal">
       <div className="bar portal-heading">
         <h1>Team portal</h1>
         {session.data && <div className="portal-account"><span>{session.data.username}</span><button onClick={() => void logout().catch(error => setNotice(error.message))}>Sign out</button></div>}
@@ -412,7 +425,7 @@ function PlayerView({mode,portal,failed,loading,demoStatement,refresh}:{
 }) {
   const matches = mode==='my-matches';
   return <section className="live-records">
-    <h2>{matches ? 'My Matches' : 'My Wallet'}</h2>
+    <h2>{matches ? 'Match availability' : 'My Wallet'}</h2>
     {failed && <p role="status">The workbook could not be refreshed.</p>}
     {loading && <p>Loading your records…</p>}
     {portal && !portal.configured && (matches ? <p>The live workbook is awaiting setup.</p>
@@ -438,6 +451,7 @@ function PlayerMatch({fixture,refresh}:{fixture:PlayerFixture;refresh:()=>Promis
   const [saving,setSaving] = useState(false);
   const [request,setRequest] = useState<{availability:string;id:string}>();
   async function vote(availability:string) {
+    if (availability===fixture.availability) return;
     const id = request?.availability===availability ? request.id : crypto.randomUUID();
     setRequest({availability,id});
     setSaving(true);
@@ -456,14 +470,18 @@ function PlayerMatch({fixture,refresh}:{fixture:PlayerFixture;refresh:()=>Promis
   return <article>
     <h3>vs {fixture.opponent}</h3>
     <p>{[fixture.date,fixture.venue,fixture.competition].filter(Boolean).join(' · ')}</p>
-    <p>Your response: {fixture.availability} · Selection: {fixture.selection}</p>
-    {fixture.deadline && <p>Voting deadline · {formatDeadline(fixture.deadline)}</p>}
-    {fixture.votingClosed && <p>Voting closed.</p>}
-    <div className="record-navigation" role="group" aria-label="Your availability">
-      {['Available','Maybe','Unavailable'].map(choice => <button key={choice} type="button" disabled={saving || fixture.votingClosed}
-        aria-pressed={fixture.availability===choice} onClick={() => void vote(choice)}>{choice}</button>)}
-    </div>
-    {notice && <p role="status">{notice}</p>}
+    <p>Your response · <strong>{fixture.availability==='Unconfirmed' ? 'No response yet' : fixture.availability}</strong></p>
+    {fixture.votingClosed ? <p>Responses closed.</p> : <>
+      <div className="record-navigation availability-actions" role="group" aria-label="Your availability">
+        <button type="button" disabled={saving} aria-pressed={fixture.availability==='Available'}
+          onClick={() => void vote('Available')}>I can play</button>
+        <button type="button" disabled={saving} aria-pressed={fixture.availability==='Unavailable'}
+          onClick={() => void vote('Unavailable')}>I can’t play</button>
+      </div>
+      {fixture.deadline && <p>Respond by {formatDeadline(fixture.deadline)}</p>}
+    </>}
+    {fixture.selection!=='Lineup pending' && <p>Lineup · {fixture.selection}</p>}
+    {saving || notice ? <p role="status">{saving ? 'Saving…' : notice}</p> : null}
   </article>;
 }
 
@@ -489,7 +507,7 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
   const activeIds = new Set(squad.map(row => row[0]));
   const match = matches.find(row => row[0]===matchId) ?? matches[0];
   const players = new Map(roster.map(row => [row[0],row[1]]));
-  const player = players.has(playerId) ? playerId : squad[0]?.[0];
+  const player = activeIds.has(playerId) ? playerId : squad[0]?.[0];
   const events = new Map<string,string[]>();
   const seen = new Set<string>();
   for (const row of snapshot.tables.find(table => table.name==='Match Day')?.rows ?? []) {
@@ -499,12 +517,21 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
   }
   const lineup = [...events.values()].filter(row => row[4]==='Playing XI');
   const impact = [...events.values()].find(row => row[4]==='Impact');
-  const available = [...events.values()].filter(row => row[3]==='Available').length;
+  const responses = [
+    {label:'Available',status:'Available'},
+    {label:'Unavailable',status:'Unavailable'},
+    {label:'Maybe',status:'Maybe'},
+    {label:'No response',status:'Unconfirmed'},
+  ].map(({label,status}) => ({
+    label, players:squad.filter(row => (events.get(row[0])?.[3] || 'Unconfirmed')===status),
+  }));
 
   async function save(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const entry = {matchId:match[0],playerId:player,availability:String(data.get('availability')),selection:String(data.get('selection'))};
+    const availability = String(data.get('availability'));
+    const selection = availability==='Unavailable' ? 'Unselected' : String(data.get('selection'));
+    const entry = {matchId:match[0],playerId:player,availability,selection};
     const signature = JSON.stringify(entry);
     const id = request?.signature===signature ? request.id : crypto.randomUUID();
     setRequest({signature,id});
@@ -526,7 +553,6 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
   const control = controls[controls.length-1];
   const published = control?.[3]?.split(',').filter(Boolean) ?? [];
   const publishedImpact = control?.[4];
-  const waiting = squad.filter(row => !['Available','Maybe','Unavailable'].includes(events.get(row[0])?.[3] ?? ''));
   async function saveControl(action:'deadline'|'publish',deadline?:string) {
     setSaving(true);
     setNotice('');
@@ -553,13 +579,20 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
   const playerEvent = player ? events.get(player) : undefined;
   return <section className="live-records">
     <h2>Match Day</h2>
-    <label>Match<select value={match[0]} onChange={event => {setMatchId(event.target.value);setNotice('');}}>
+    {matches.length>1 && <label>Match<select value={match[0]} disabled={saving} onChange={event => {setMatchId(event.target.value);setNotice('');}}>
       {matches.map(row => <option key={row[0]} value={row[0]}>{row[1]} · {row[2]}</option>)}
-    </select></label>
-    <article style={{marginBlock:'1rem'}}><h3>vs {match[2]}</h3><p>{[match[1],match[3],match[4]].filter(Boolean).join(' · ')}</p>
-      <p>{[match[5],match[6]].filter(Boolean).join(' · ')}</p>
-      <p>{available} available · {waiting.length} awaiting response</p>
-      {waiting.length>0 && <details><summary>Who hasn’t responded</summary><p>{waiting.map(row => row[1]).join(', ')}</p></details>}
+    </select></label>}
+    <article className="availability-panel"><h3>vs {match[2]}</h3>
+      <p>{[match[1],match[3],match[4]].filter(Boolean).join(' · ')}</p>
+      <div className="availability-responses">
+        {responses.filter(group => group.label!=='Maybe' || group.players.length>0).map(group =>
+          <details key={group.label}><summary>{group.label} ({group.players.length})</summary>
+            {group.players.length ? <ul>{group.players.map(row => <li key={row[0]}>{row[1]}</li>)}</ul>
+              : <p>No players</p>}
+          </details>)}
+      </div>
+    </article>
+    <details className="availability-panel"><summary>Manage lineup</summary>
       <h3>Draft lineup</h3><p>{lineup.length}/11 starters selected</p>
       {lineup.length>0 && <ol>{lineup.map(row => <li key={row[2]}>{players.get(row[2]) ?? row[2]}</li>)}</ol>}
       {impact && <p>Impact · {players.get(impact[2]) ?? impact[2]}</p>}
@@ -568,30 +601,33 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
       {published.length ? <><ol>{published.map(id => <li key={id}>{players.get(id) ?? id}</li>)}</ol>
         {publishedImpact && <p>Impact · {players.get(publishedImpact) ?? publishedImpact}</p>}
         <button onClick={() => void copyLineup()}>Copy published lineup</button></> : <p>Lineup pending</p>}
-    </article>
-    <form key={'deadline-'+match[0]} onSubmit={event => {
-      event.preventDefault();
-      const value = String(new FormData(event.currentTarget).get('deadline'));
-      void saveControl('deadline',new Date(value+'+05:30').toISOString());
-    }}>
-      <h3>Availability voting</h3>
-      <p>{control?.[2] ? formatDeadline(control[2]) : 'No deadline set'}</p>
-      <label>Set deadline (Bengaluru time)<input type="datetime-local" name="deadline" required/></label>
-      <button disabled={saving}>Save deadline</button>
-    </form>
-    {player && <form key={match[0]+'|'+player+'|'+(playerEvent?.[0] ?? '')} onSubmit={event => void save(event)}>
-      <h3>Availability and selection</h3>
-      <label>Player<select value={player} onChange={event => {setPlayerId(event.target.value);setNotice('');}}>
-        {squad.map(row => <option key={row[0]} value={row[0]}>{row[1]}</option>)}
-      </select></label>
-      <label>Availability<select name="availability" defaultValue={playerEvent?.[3] ?? 'Unconfirmed'}>
-        <option>Unconfirmed</option><option>Available</option><option>Maybe</option><option>Unavailable</option>
-      </select></label>
-      <label>Selection<select name="selection" defaultValue={playerEvent?.[4] ?? 'Unselected'}>
-        <option>Unselected</option><option>Playing XI</option><option>Impact</option>
-      </select></label>
-      <button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Save to Google Sheets'}</button>
-    </form>}
+    </details>
+    <details className="availability-panel" key={match[0]}>
+      <summary>{control?.[2] ? 'Change response deadline' : 'Set response deadline'}</summary>
+      <form onSubmit={event => {
+        event.preventDefault();
+        const value = String(new FormData(event.currentTarget).get('deadline'));
+        void saveControl('deadline',new Date(value+'+05:30').toISOString());
+      }}>
+        {control?.[2] && <p>Current deadline · {formatDeadline(control[2])}</p>}
+        <label>Set deadline (Bengaluru time)<input type="datetime-local" name="deadline" required/></label>
+        <button disabled={saving}>Save deadline</button>
+      </form>
+    </details>
+    {player && <details className="availability-panel"><summary>Edit player response or selection</summary>
+      <form key={match[0]+'|'+player+'|'+(playerEvent?.[0] ?? '')} onSubmit={event => void save(event)}>
+        <label>Player<select value={player} onChange={event => {setPlayerId(event.target.value);setNotice('');}}>
+          {squad.map(row => <option key={row[0]} value={row[0]}>{row[1]}</option>)}
+        </select></label>
+        <label>Availability<select name="availability" defaultValue={playerEvent?.[3] ?? 'Unconfirmed'}>
+          <option>Unconfirmed</option><option>Available</option><option>Maybe</option><option>Unavailable</option>
+        </select></label>
+        <label>Selection<select name="selection" defaultValue={playerEvent?.[4] ?? 'Unselected'}>
+          <option>Unselected</option><option>Playing XI</option><option>Impact</option>
+        </select></label>
+        <button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
+      </form>
+    </details>}
     {notice && <p role="status" style={{marginTop:'.75rem'}}>{notice}</p>}
   </section>;
 }
