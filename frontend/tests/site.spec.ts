@@ -204,11 +204,20 @@ test('captains see response counts before lineup and settings', async ({page}) =
   const fixture = {id:'M1',date:'12-Dec-26',opponent:'Thanos Eleven',venue:'Chethan Cricket Grounds 2',competition:'CCG Practice Games'};
   await page.route('**/api/v1/public/club', route => route.fulfill({json:{upcoming:[fixture],results:[],squad:[],lineups:[]}}));
   await page.route('**/api/v1/session', route => route.fulfill({json:{username:'captain',roles:[{authority:'ROLE_CAPTAIN'}]}}));
+  const responses = [['A1','M1','P1','Available','Playing XI'],['A2','M1','P3','Maybe','Unselected']];
+  await page.route('**/api/v1/session/csrf', route => route.fulfill({json:{header:'X-CSRF-TOKEN',token:'test'}}));
+  await page.route('**/api/v1/team/live-sheet/match-day/bulk', route => {
+    const update = route.request().postDataJSON();
+    expect(update).toMatchObject({matchId:'M1',playerIds:['P2','P3'],availability:null,selection:'Playing XI'});
+    expect(update.requestId).toBeTruthy();
+    responses.push(['A3','M1','P2','Unconfirmed','Playing XI'],['A4','M1','P3','Maybe','Playing XI']);
+    return route.fulfill({status:204});
+  });
   await page.route('**/api/v1/team/live-sheet', route => route.fulfill({json:{
     configured:true,availabilityMatchIds:['M1'],tables:[
       {name:'Matches',rows:[['M1','12-Dec-26','Thanos Eleven','Chethan Cricket Grounds 2','CCG Practice Games']]},
       {name:'Squad',rows:[['P1','Available Player','Active'],['P2','Pending Player','Active'],['P3','Maybe Player','Active']]},
-      {name:'Match Day',rows:[['A1','M1','P1','Available','Playing XI'],['A2','M1','P3','Maybe','Unselected']]},
+      {name:'Match Day',rows:responses},
     ],
   }}));
   await page.goto('/');
@@ -224,4 +233,13 @@ test('captains see response counts before lineup and settings', async ({page}) =
   await expect(page.getByRole('listitem').filter({hasText:'Pending Player'})).toBeVisible();
   await page.getByText('Manage lineup',{exact:true}).click();
   await expect(page.getByRole('heading',{name:'Draft lineup'})).toBeVisible();
+  await page.getByText('Select players',{exact:true}).click();
+  await page.getByRole('checkbox',{name:/Pending Player/}).check();
+  await page.getByRole('checkbox',{name:/Maybe Player/}).check();
+  await expect(page.getByText('Squad players (2 selected)',{exact:true})).toBeVisible();
+  await page.getByRole('combobox',{name:'Lineup role'}).selectOption('Playing XI');
+  await page.getByRole('button',{name:'Apply to selected players'}).click();
+  await expect(page.getByText('Updated 2 players.',{exact:true})).toBeVisible();
+  await expect(page.getByText('3/11 starters selected',{exact:true})).toBeVisible();
+  await expect(page.getByText('Maybe (1)',{exact:true})).toBeVisible();
 });
