@@ -333,56 +333,112 @@ class LiveSheetController {
 
     @PostMapping("/api/v1/team/live-sheet/match-day")
     synchronized ResponseEntity<Void> saveMatchDay(@RequestBody MatchDayUpdate update, Principal actor) {
-        if (!writesEnabled || credentials == null || spreadsheetId.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Workbook writes are unavailable.");
-        }
+        requireWrites();
         if (update.requestId() == null || update.matchId() == null || update.playerId() == null
-                || update.availability() == null || update.selection() == null
-                || !List.of("Available", "Maybe", "Unavailable", "Unconfirmed").contains(update.availability())
-                || !List.of("Unselected", "Playing XI", "Impact").contains(update.selection())
-                || ("Unavailable".equals(update.availability()) && !"Unselected".equals(update.selection()))) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a valid match, player, availability and selection.");
+                || update.availability() == null || update.selection() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a match, player, availability and selection.");
+        }
+        return saveMatchDayChanges(update.matchId(), Map.of(update.playerId(), update.requestId().toString()),
+                update.availability(), update.selection(), actor);
+    }
+
+    @PostMapping("/api/v1/team/live-sheet/match-day/bulk")
+    synchronized ResponseEntity<Void> saveBulkMatchDay(@RequestBody BulkMatchDayUpdate update, Principal actor) {
+        requireWrites();
+        if (update.requestId() == null || update.matchId() == null || update.playerIds() == null
+                || update.playerIds().isEmpty() || update.playerIds().size() > 500
+                || (update.availability() == null && update.selection() == null)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose players and a change to apply.");
+        }
+        var requests = new java.util.LinkedHashMap<String, String>();
+        for (String playerId : update.playerIds()) {
+            if (playerId == null || playerId.isBlank() || requests.containsKey(playerId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose distinct squad players.");
+            }
+            String key = update.requestId() + "|" + playerId;
+            requests.put(playerId, UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString());
+        }
+        return saveMatchDayChanges(update.matchId(), requests, update.availability(), update.selection(), actor);
+    }
+
+    private ResponseEntity<Void> saveMatchDayChanges(String matchId, Map<String, String> requests,
+            String availability, String selection, Principal actor) {
+        if ((availability != null && !List.of("Available", "Maybe", "Unavailable", "Unconfirmed").contains(availability))
+                || (selection != null && !List.of("Unselected", "Playing XI", "Impact").contains(selection))
+                || ("Unavailable".equals(availability) && selection != null && !"Unselected".equals(selection))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a valid availability and selection.");
         }
 
         Snapshot snapshot = team().getBody();
-        if (snapshot == null) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+        if (snapshot == null || !snapshot.configured()) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+        var events = planMatchDayChanges(snapshot, matchId, requests, availability, selection, actor.getName());
+        if (events.isEmpty()) return ResponseEntity.noContent().build();
+        return appendRows("'Match Day'!A:G", events);
+    }
+
+    static List<List<String>> planMatchDayChanges(Snapshot snapshot, String matchId, Map<String, String> requests,
+            String availability, String selection, String actor) {
         var tables = snapshot.tables();
-        var request = List.of(update.requestId().toString(), update.matchId(), update.playerId(),
-                update.availability(), update.selection());
+        var latest = new java.util.HashMap<String, List<String>>();
+        var priorRequests = new java.util.HashMap<String, List<String>>();
         for (var row : tables.get(2).rows()) {
-            if (row.getFirst().equals(request.getFirst())) {
-                if (!row.subList(0, 5).equals(request)) {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT, "This request ID was already used for another update.");
-                }
-                return ResponseEntity.noContent().build();
-            }
+            if (priorRequests.putIfAbsent(row.getFirst(), row) != null) continue;
+            if (row.get(1).equals(matchId)) latest.put(row.get(2), row);
         }
-        if (tables.get(0).rows().stream().noneMatch(row -> row.getFirst().equals(update.playerId()))
-                || tables.get(1).rows().stream().noneMatch(row -> row.getFirst().equals(update.matchId()))) {
+
+        int alreadySaved = 0;
+        for (var entry : requests.entrySet()) {
+            var prior = priorRequests.get(entry.getValue());
+            if (prior == null) continue;
+            if (!prior.get(1).equals(matchId) || !prior.get(2).equals(entry.getKey()) || !prior.get(6).equals(actor)
+                    || (availability != null && !prior.get(3).equals(availability))
+                    || (selection != null && !prior.get(4).equals(selection))) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "This request ID was already used for another update.");
+            }
+            alreadySaved++;
+        }
+        if (alreadySaved == requests.size()) return List.of();
+        if (alreadySaved > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Some updates already exist. Refresh Match Day before saving again.");
+        }
+
+        var squad = tables.getFirst();
+        var squadIds = squad.rows().stream().map(List::getFirst).collect(java.util.stream.Collectors.toSet());
+        if (!squadIds.containsAll(requests.keySet())
+                || tables.get(1).rows().stream().noneMatch(row -> row.getFirst().equals(matchId))) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "The match or player no longer exists in the workbook.");
         }
-        if (!snapshot.availabilityMatchIds().contains(update.matchId())) {
+        if (!snapshot.availabilityMatchIds().contains(matchId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Availability is closed for this fixture.");
         }
-
-        var latestSelections = new java.util.HashMap<String, String>();
-        for (var row : tables.get(2).rows()) {
-            if (row.get(1).equals(update.matchId())) latestSelections.put(row.get(2), row.get(4));
+        var activePlayers = squad.rows().stream().filter(row -> !"Inactive".equalsIgnoreCase(row.get(2).strip()))
+                .map(List::getFirst).collect(java.util.stream.Collectors.toSet());
+        if (!activePlayers.containsAll(requests.keySet())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "One or more players are no longer active in the Squad.");
         }
-        if (!activePlayer(tables.getFirst(), update.playerId())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "This player is inactive in the Squad.");
+        latest.keySet().retainAll(activePlayers);
+        var events = new ArrayList<List<String>>();
+        String updatedAt = Instant.now().toString();
+        for (var entry : requests.entrySet()) {
+            String playerId = entry.getKey();
+            var prior = latest.get(playerId);
+            String response = availability != null ? availability : prior == null ? "Unconfirmed" : prior.get(3);
+            String assignment = selection != null ? selection : prior == null ? "Unselected" : prior.get(4);
+            if ("Unavailable".equals(response)) {
+                if (selection != null && !"Unselected".equals(selection)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Mark unavailable players available before adding them to the lineup.");
+                }
+                assignment = "Unselected";
+            }
+            var event = List.of(entry.getValue(), matchId, playerId, response, assignment, updatedAt, actor);
+            latest.put(playerId, event);
+            events.add(event);
         }
-        latestSelections.keySet().removeIf(id -> !activePlayer(tables.getFirst(), id));
-        latestSelections.put(update.playerId(), update.selection());
-        if (latestSelections.values().stream().filter("Playing XI"::equals).count() > 11
-                || latestSelections.values().stream().filter("Impact"::equals).count() > 1) {
+        if (latest.values().stream().filter(row -> "Playing XI".equals(row.get(4))).count() > 11
+                || latest.values().stream().filter(row -> "Impact".equals(row.get(4))).count() > 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A match can have up to eleven starters and one impact player.");
         }
-
-        var event = new ArrayList<>(request);
-        event.add(Instant.now().toString());
-        event.add(actor.getName());
-        return append("'Match Day'!A:G", event);
+        return events;
     }
 
     @PostMapping("/api/v1/team/live-sheet/squad")
@@ -458,6 +514,10 @@ class LiveSheetController {
     }
 
     private ResponseEntity<Void> append(String range, List<String> event) {
+        return appendRows(range, List.of(event));
+    }
+
+    private ResponseEntity<Void> appendRows(String range, List<List<String>> events) {
         try {
             credentials.refreshIfExpired();
             sheets.post().uri(builder -> builder.path("/spreadsheets/{id}/values/{range}:append")
@@ -465,7 +525,7 @@ class LiveSheetController {
                             .queryParam("insertDataOption", "INSERT_ROWS")
                             .build(spreadsheetId, range))
                     .headers(headers -> headers.setBearerAuth(credentials.getAccessToken().getTokenValue()))
-                    .body(Map.of("values", List.of(event))).retrieve().toBodilessEntity();
+                    .body(Map.of("values", events)).retrieve().toBodilessEntity();
             return ResponseEntity.noContent().build();
         } catch (HttpClientErrorException.Forbidden denied) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The workbook connection needs edit access.");
@@ -475,6 +535,7 @@ class LiveSheetController {
     }
 
     record MatchDayUpdate(UUID requestId, String matchId, String playerId, String availability, String selection) {}
+    record BulkMatchDayUpdate(UUID requestId, String matchId, List<String> playerIds, String availability, String selection) {}
 
     static List<String> latestControl(Table table, String matchId) {
         List<String> result = java.util.Collections.nCopies(7, "");

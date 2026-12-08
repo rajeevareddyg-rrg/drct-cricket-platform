@@ -493,7 +493,9 @@ function formatDeadline(value:string) {
 
 function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<void>}) {
   const [matchId,setMatchId] = useState('');
-  const [playerId,setPlayerId] = useState('');
+  const [playerSelection,setPlayerSelection] = useState<{matchId:string;ids:string[]}>();
+  const [availability,setAvailability] = useState('');
+  const [lineupRole,setLineupRole] = useState('');
   const [notice,setNotice] = useState('');
   const [saving,setSaving] = useState(false);
   const [request,setRequest] = useState<{signature:string;id:string}>();
@@ -507,7 +509,8 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
   const activeIds = new Set(squad.map(row => row[0]));
   const match = matches.find(row => row[0]===matchId) ?? matches[0];
   const players = new Map(roster.map(row => [row[0],row[1]]));
-  const player = activeIds.has(playerId) ? playerId : squad[0]?.[0];
+  const selected = playerSelection?.matchId===match?.[0]
+    ? (playerSelection?.ids ?? []).filter(id => activeIds.has(id)) : [];
   const events = new Map<string,string[]>();
   const seen = new Set<string>();
   for (const row of snapshot.tables.find(table => table.name==='Match Day')?.rows ?? []) {
@@ -528,20 +531,22 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
 
   async function save(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const availability = String(data.get('availability'));
-    const selection = availability==='Unavailable' ? 'Unselected' : String(data.get('selection'));
-    const entry = {matchId:match[0],playerId:player,availability,selection};
+    if (!selected.length || (!availability && !lineupRole)) return;
+    const selection = availability==='Unavailable' ? 'Unselected' : lineupRole || null;
+    const entry = {matchId:match[0],playerIds:selected,availability:availability || null,selection};
     const signature = JSON.stringify(entry);
     const id = request?.signature===signature ? request.id : crypto.randomUUID();
     setRequest({signature,id});
     setNotice('');
     setSaving(true);
     try {
-      await api('/team/live-sheet/match-day',{...entry,requestId:id});
+      await api('/team/live-sheet/match-day/bulk',{...entry,requestId:id});
       setRequest(undefined);
-      setNotice('Saved to Google Sheets.');
+      setPlayerSelection(undefined);
+      setAvailability('');
+      setLineupRole('');
       await refresh();
+      setNotice(selected.length===1 ? 'Updated 1 player.' : 'Updated '+selected.length+' players.');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Save failed.');
     } finally {
@@ -576,10 +581,9 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
   }
 
   if (!match) return <section><h2>Match Day</h2><p>No upcoming matches open for availability.</p></section>;
-  const playerEvent = player ? events.get(player) : undefined;
   return <section className="live-records">
     <h2>Match Day</h2>
-    {matches.length>1 && <label>Match<select value={match[0]} disabled={saving} onChange={event => {setMatchId(event.target.value);setNotice('');}}>
+    {matches.length>1 && <label>Match<select value={match[0]} disabled={saving} onChange={event => {setMatchId(event.target.value);setPlayerSelection(undefined);setAvailability('');setLineupRole('');setNotice('');}}>
       {matches.map(row => <option key={row[0]} value={row[0]}>{row[1]} · {row[2]}</option>)}
     </select></label>}
     <article className="availability-panel"><h3>vs {match[2]}</h3>
@@ -592,6 +596,42 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
           </details>)}
       </div>
     </article>
+    {squad.length>0 && <details className="availability-panel" key={'picker-'+match[0]}>
+      <summary>Select players</summary>
+      <form onSubmit={event => void save(event)}>
+        <fieldset className="match-player-picker" disabled={saving}>
+          <legend>Squad players ({selected.length} selected)</legend>
+          {squad.map(row => {
+            const checked = selected.includes(row[0]);
+            const response = events.get(row[0])?.[3];
+            const role = events.get(row[0])?.[4];
+            return <label className="check match-player-option" key={row[0]}>
+              <input type="checkbox" checked={checked} onChange={event => {
+                const ids = event.target.checked ? [...selected,row[0]] : selected.filter(id => id!==row[0]);
+                setPlayerSelection({matchId:match[0],ids});
+                setNotice('');
+              }}/>
+              <span>{row[1]}</span>
+              <small>{[response && response!=='Unconfirmed' ? response : 'No response',
+                role && role!=='Unselected' ? role : ''].filter(Boolean).join(' · ')}</small>
+            </label>;
+          })}
+        </fieldset>
+        <label>Availability<select value={availability} disabled={saving} onChange={event => setAvailability(event.target.value)}>
+          <option value="">Keep current response</option><option value="Unconfirmed">No response</option>
+          <option>Available</option><option>Maybe</option><option>Unavailable</option>
+        </select></label>
+        <label>Lineup role<select value={availability==='Unavailable' ? 'Unselected' : lineupRole}
+          disabled={saving || availability==='Unavailable'} onChange={event => setLineupRole(event.target.value)}>
+          <option value="">Keep current role</option><option>Playing XI</option><option>Unselected</option>
+          <option disabled={selected.length>1}>Impact</option>
+        </select></label>
+        <button className="primary" disabled={saving || !selected.length || (!availability && !lineupRole)
+            || (lineupRole==='Impact' && selected.length>1 && availability!=='Unavailable')}>
+          {saving ? 'Saving…' : 'Apply to selected players'}
+        </button>
+      </form>
+    </details>}
     <details className="availability-panel"><summary>Manage lineup</summary>
       <h3>Draft lineup</h3><p>{lineup.length}/11 starters selected</p>
       {lineup.length>0 && <ol>{lineup.map(row => <li key={row[2]}>{players.get(row[2]) ?? row[2]}</li>)}</ol>}
@@ -614,20 +654,6 @@ function MatchDay({snapshot,refresh}:{snapshot:LiveSnapshot;refresh:()=>Promise<
         <button disabled={saving}>Save deadline</button>
       </form>
     </details>
-    {player && <details className="availability-panel"><summary>Edit player response or selection</summary>
-      <form key={match[0]+'|'+player+'|'+(playerEvent?.[0] ?? '')} onSubmit={event => void save(event)}>
-        <label>Player<select value={player} onChange={event => {setPlayerId(event.target.value);setNotice('');}}>
-          {squad.map(row => <option key={row[0]} value={row[0]}>{row[1]}</option>)}
-        </select></label>
-        <label>Availability<select name="availability" defaultValue={playerEvent?.[3] ?? 'Unconfirmed'}>
-          <option>Unconfirmed</option><option>Available</option><option>Maybe</option><option>Unavailable</option>
-        </select></label>
-        <label>Selection<select name="selection" defaultValue={playerEvent?.[4] ?? 'Unselected'}>
-          <option>Unselected</option><option>Playing XI</option><option>Impact</option>
-        </select></label>
-        <button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
-      </form>
-    </details>}
     {notice && <p role="status" style={{marginTop:'.75rem'}}>{notice}</p>}
   </section>;
 }

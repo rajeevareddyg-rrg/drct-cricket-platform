@@ -89,3 +89,8 @@
 .availability-panel form {margin-top:.75rem}
 .availability-responses {display:grid;gap:.5rem}
 .availability-responses ul {margin-block:.5rem}
+.match-player-picker {min-width:0;margin:0;padding:.35rem .65rem}
+.match-player-option {min-height:2.75rem;flex-wrap:wrap;padding:.35rem .2rem}
+.match-player-option + .match-player-option {border-top:1px solid var(--line)}
+.match-player-option input {accent-color:var(--orange)}
+.match-player-option small {margin-inline-start:auto;color:#c8bcb1}
