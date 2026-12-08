@@ -80,3 +80,12 @@
 .squad-card-footer button,.squad-confirm button{font-size:.85rem}
 .squad-confirm{margin-top:.7rem}
 .squad-confirm button+button{margin-left:.5rem}
+
+.availability-heading {display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-bottom:1rem}
+.availability-heading h2 {margin:0}
+.availability-actions button {min-height:44px}
+.availability-panel {margin-block:.75rem}
+.availability-panel summary {cursor:pointer}
+.availability-panel form {margin-top:.75rem}
+.availability-responses {display:grid;gap:.5rem}
+.availability-responses ul {margin-block:.5rem}

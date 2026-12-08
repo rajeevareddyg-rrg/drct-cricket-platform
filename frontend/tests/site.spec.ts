@@ -148,3 +148,80 @@ test('live finance uses workbook records and hides demo payment forms', async ({
   await expect(page.getByRole('heading',{name:'Record payment'})).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Allocate XI fees'})).toHaveCount(0);
 });
+
+test('players mark or change availability in one tap from the upcoming fixtures', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  let signedIn = false;
+  let availability = 'Maybe';
+  const fixture = {id:'M1',date:'12-Dec-26',opponent:'Thanos Eleven',venue:'Chethan Cricket Grounds 2',competition:'CCG Practice Games'};
+  await page.route('**/api/v1/public/club', route => route.fulfill({json:{upcoming:[fixture],results:[],squad:[],lineups:[]}}));
+  await page.route('**/api/v1/session', route => signedIn
+    ? route.fulfill({json:{username:'player',roles:[{authority:'ROLE_PLAYER'}]}})
+    : route.fulfill({status:204}));
+  await page.route('**/api/v1/session/csrf', route => route.fulfill({json:{header:'X-CSRF-TOKEN',token:'test'}}));
+  await page.route('**/api/v1/session/login', route => {
+    signedIn = true;
+    return route.fulfill({status:204});
+  });
+  await page.route('**/api/v1/me/live-player', route => route.fulfill({json:{configured:true,linked:true,wallet:[],
+    fixtures:[
+      {...fixture,availability,selection:'Lineup pending',deadline:'',votingClosed:false},
+      {...fixture,id:'M2',opponent:'Other XI',availability:'Unconfirmed',selection:'Playing XI',deadline:'',votingClosed:true},
+    ],
+  }}));
+  const requests: string[] = [];
+  await page.route('**/api/v1/me/live-player/availability', route => {
+    const vote = route.request().postDataJSON();
+    expect(vote.matchId).toBe('M1');
+    expect(vote.requestId).toBeTruthy();
+    availability = vote.availability;
+    requests.push(availability);
+    return route.fulfill({status:204});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'Mark availability'}).click();
+  await page.getByLabel('Username').fill('player');
+  await page.getByLabel('Password').fill('example');
+  await page.getByRole('button',{name:'Sign in',exact:true}).click();
+  const upcoming = page.getByRole('article').filter({hasText:'Thanos Eleven'});
+  await expect(upcoming.getByText('Maybe',{exact:true})).toBeVisible();
+  await expect(upcoming.getByRole('button')).toHaveCount(2);
+  const available = upcoming.getByRole('button',{name:'I can play',exact:true});
+  await available.click();
+  await expect(available).toHaveAttribute('aria-pressed','true');
+  await expect(upcoming.getByRole('status')).toHaveText('Availability saved.');
+  await available.click();
+  const unavailable = upcoming.getByRole('button',{name:'I can’t play',exact:true});
+  await unavailable.click();
+  await expect(unavailable).toHaveAttribute('aria-pressed','true');
+  expect(requests).toEqual(['Available','Unavailable']);
+  const closed = page.getByRole('article').filter({hasText:'Other XI'});
+  await expect(closed.getByText('Responses closed.')).toBeVisible();
+  await expect(closed.getByRole('button')).toHaveCount(0);
+});
+
+test('captains see response counts before lineup and settings', async ({page}) => {
+  const fixture = {id:'M1',date:'12-Dec-26',opponent:'Thanos Eleven',venue:'Chethan Cricket Grounds 2',competition:'CCG Practice Games'};
+  await page.route('**/api/v1/public/club', route => route.fulfill({json:{upcoming:[fixture],results:[],squad:[],lineups:[]}}));
+  await page.route('**/api/v1/session', route => route.fulfill({json:{username:'captain',roles:[{authority:'ROLE_CAPTAIN'}]}}));
+  await page.route('**/api/v1/team/live-sheet', route => route.fulfill({json:{
+    configured:true,availabilityMatchIds:['M1'],tables:[
+      {name:'Matches',rows:[['M1','12-Dec-26','Thanos Eleven','Chethan Cricket Grounds 2','CCG Practice Games']]},
+      {name:'Squad',rows:[['P1','Available Player','Active'],['P2','Pending Player','Active'],['P3','Maybe Player','Active']]},
+      {name:'Match Day',rows:[['A1','M1','P1','Available','Playing XI'],['A2','M1','P3','Maybe','Unselected']]},
+    ],
+  }}));
+  await page.goto('/');
+  await page.getByRole('button',{name:'Mark availability'}).click();
+  await expect(page.getByRole('heading',{name:'Match Day'})).toBeVisible();
+  await expect(page.getByLabel('Match',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('Unavailable (0)',{exact:true})).toBeVisible();
+  await expect(page.getByText('Maybe (1)',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Draft lineup'})).toBeHidden();
+  await page.getByText('Available (1)',{exact:true}).click();
+  await expect(page.getByRole('listitem').filter({hasText:'Available Player'})).toBeVisible();
+  await page.getByText('No response (1)',{exact:true}).click();
+  await expect(page.getByRole('listitem').filter({hasText:'Pending Player'})).toBeVisible();
+  await page.getByText('Manage lineup',{exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Draft lineup'})).toBeVisible();
+});
